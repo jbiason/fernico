@@ -1,9 +1,12 @@
 use std::str::FromStr;
 
 use sqlx::{types::Decimal, SqlitePool};
-use tokio::{fs::File, io::{AsyncBufReadExt, BufReader}};
+use tokio::{
+    fs::File,
+    io::{AsyncBufReadExt, BufReader},
+};
 
-use crate::models::account::Account;
+use crate::models::{account::Account, category::Category};
 
 pub mod args;
 
@@ -19,9 +22,9 @@ pub async fn run(args: &args::ImportArgs, pool: &SqlitePool) {
 
     // Formats:
     // account: short,name
-    // entry: short,date,credit,debit,note
+    // entry: short,date,credit,debit,category,note
     let mut frags = header.split(',');
-    let _field1 = frags.next();
+    let _ = frags.next(); // it's "short" on both formats
     let field2 = frags.next();
 
     if field2 == Some("name") {
@@ -32,7 +35,9 @@ pub async fn run(args: &args::ImportArgs, pool: &SqlitePool) {
         println!("Unknown format.");
         println!("Value formats are:");
         println!("Import accounts: short,name");
-        println!("Import entries: short,date,credit,debit,note");
+        println!("Import entries: short,date,category,credit,debit,note");
+        println!("The first line is the header, where the fields above should be");
+        println!("listed.");
     }
 }
 
@@ -40,6 +45,10 @@ async fn import_accounts(lines: &mut tokio::io::Lines<BufReader<File>>, pool: &S
     let mut count = 1;
     while let Ok(Some(line)) = lines.next_line().await {
         count += 1;
+        if line.trim().is_empty() {
+            continue;
+        }
+
         let mut frags = line.split(',');
         let Some(short) = frags.next() else {
             println!("Line {count} does not have a short name; ignoring the line");
@@ -60,8 +69,11 @@ async fn import_entries(lines: &mut tokio::io::Lines<BufReader<File>>) {
     let mut count = 1;
     while let Ok(Some(line)) = lines.next_line().await {
         count += 1;
-        let mut frags = line.split(",");
+        if line.trim().is_empty() {
+            continue;
+        }
 
+        let mut frags = line.split(",");
         let Some(account) = frags.next() else {
             println!("Line {count} does not have an account information; ignoring the line");
             continue;
@@ -69,6 +81,11 @@ async fn import_entries(lines: &mut tokio::io::Lines<BufReader<File>>) {
 
         let Some(date) = frags.next() else {
             println!("Line {count} does not have a date; ignoring the line");
+            continue;
+        };
+
+        let Some(category) = frags.next() else {
+            println!("Line {count} does not have a category; ignoring the line");
             continue;
         };
 

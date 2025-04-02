@@ -14,10 +14,10 @@ CREATE TABLE IF NOT EXISTS movement (
 	id INTEGER PRIMARY KEY NOT NULL,
 	calendar CHAR(10) NOT NULL,		-- event date ("calendar" to avoid mixing with date() function)
 	account CHAR(10) NOT NULL,
-	category INTEGER NOT NULL,
+	category INTEGER,							-- initial entries and transfers do not have a category
 	credit DECIMAL(15,2),
 	debit DECIMAL(15,2),
-	note TEXT,
+	description TEXT,
 	related INTEGER,							-- in case the movement relates to another, like a transfer
 	CONSTRAINT fk_account
 		FOREIGN KEY (account)

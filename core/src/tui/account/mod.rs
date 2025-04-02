@@ -13,7 +13,7 @@ pub async fn run(action: AccountArgs, pool: &SqlitePool) {
             account.delete(pool).await;
         }
         AccountArgs::List => {
-            for account in Account::all(pool).await {
+            for account in Account::list(pool).await {
                 println!("{:>10} - {}", &account.id, &account.name);
             }
         }
