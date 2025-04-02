@@ -30,7 +30,7 @@ pub async fn run(args: &args::ImportArgs, pool: &SqlitePool) {
     if field2 == Some("name") {
         import_accounts(&mut lines, pool).await;
     } else if field2 == Some("date") {
-        import_entries(&mut lines).await;
+        import_entries(&mut lines, pool).await;
     } else {
         println!("Unknown format.");
         println!("Value formats are:");
@@ -65,7 +65,7 @@ async fn import_accounts(lines: &mut tokio::io::Lines<BufReader<File>>, pool: &S
     }
 }
 
-async fn import_entries(lines: &mut tokio::io::Lines<BufReader<File>>) {
+async fn import_entries(lines: &mut tokio::io::Lines<BufReader<File>>, pool: &SqlitePool) {
     let mut count = 1;
     while let Ok(Some(line)) = lines.next_line().await {
         count += 1;
@@ -107,5 +107,9 @@ async fn import_entries(lines: &mut tokio::io::Lines<BufReader<File>>) {
             println!("Line {count} does not any credit or debit value; ignoring the line");
             continue;
         }
+
+        let account = Account::get(account, pool).await;
+        let category = Category::assert(category, pool).await;
+
     }
 }

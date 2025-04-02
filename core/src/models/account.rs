@@ -27,12 +27,12 @@ impl Account {
     }
 
     /// Retrieve the account with the specified identifier.
-    pub async fn get(id: &str, pool: &SqlitePool) -> Self {
+    pub async fn get(id: &str, pool: &SqlitePool) -> Option<Self> {
         sqlx::query_as("SELECT id, name from ACCOUNT where id = $1")
             .bind(id)
             .fetch_one(pool)
             .await
-            .unwrap()
+            .ok()
     }
 
     /// Delete the current account.
@@ -45,7 +45,7 @@ impl Account {
             .unwrap();
     }
 
-    /// Retrieve a list of accounts. Returns 50 elements, 
+    /// Retrieve a list of accounts. Returns 50 elements,
     pub async fn list(pool: &SqlitePool) -> Vec<Account> {
         sqlx::query_as("SELECT id, name FROM account ORDER BY name")
             .fetch_all(pool)
@@ -53,4 +53,3 @@ impl Account {
             .unwrap()
     }
 }
-
