@@ -1,38 +1,49 @@
-use std::str::FromStr;
-
 use chrono::{Datelike, Months, NaiveDate};
-use sqlx::{
-    prelude::FromRow, sqlite::SqliteRow, types::Decimal, Row, SqliteConnection, SqlitePool,
-};
+use sqlx::{SqliteConnection, SqlitePool};
 
+use super::cents::Cents;
+
+#[derive(sqlx::FromRow)]
 pub struct Balance {
     pub calendar: NaiveDate,
-    pub previous_credit: Decimal,
-    pub previous_debit: Decimal,
-    pub credit: Decimal,
-    pub debit: Decimal,
-}
-
-// For some reason, "Decimal" is not implemented for SqliteRow...
-impl FromRow<'_, SqliteRow> for Balance {
-    fn from_row(row: &'_ SqliteRow) -> Result<Self, sqlx::Error> {
-        let calendar = row.try_get("calendar")?;
-        let previous_cred = row.try_get("previous_credit")?;
-        let previous_deb = row.try_get("previous_credit")?;
-        let cred = row.try_get("credit")?;
-        let deb = row.try_get("debit")?;
-
-        Ok(Self {
-            calendar: NaiveDate::from_str(calendar).unwrap(),
-            previous_credit: Decimal::from_str(previous_cred).unwrap(),
-            previous_debit: Decimal::from_str(previous_deb).unwrap(),
-            credit: Decimal::from_str(cred).unwrap(),
-            debit: Decimal::from_str(deb).unwrap(),
-        })
-    }
+    pub previous_credit: Cents,
+    pub previous_debit: Cents,
+    pub credit: Cents,
+    pub debit: Cents,
 }
 
 impl Balance {
+    /// Add some credit to the current balance.
+    pub fn credit(self, credit: Cents) -> Self {
+        let new_credit = self.credit + credit;
+        let new_debit = self.debit;
+        self.update(new_credit, new_debit)
+    }
+
+    /// Add some debit to the current balance.
+    pub fn debit(self, debit: Cents) -> Self {
+        let new_credit = self.credit;
+        let new_debit = self.debit + debit;
+        self.update(new_credit, new_debit)
+    }
+
+    /// Update the credit and debit values, keeping at least one as 0.
+    fn update(self, new_credit: Cents, new_debit: Cents) -> Self {
+        let (new_credit, new_debit) = {
+            if new_credit > new_debit {
+                (new_credit - new_debit, Cents::default())
+            } else {
+                (Cents::default(), new_debit - new_credit)
+            }
+        };
+
+        Self {
+            credit: new_credit,
+            debit: new_debit,
+            ..self
+        }
+    }
+
     /// Save/update the current balance in the database
     pub async fn save(&self, pool: &SqlitePool) {
         sqlx::query(
@@ -42,7 +53,7 @@ impl Balance {
             ($1, $2, $3, $4, $5)
             ON CONFLICT (calendar)
             DO UPDATE SET
-                previous_credit = $2,
+        previous_credit = $2,
                 previous_debit = $3,
                 credit = $4,
                 debit = $5",
@@ -55,6 +66,10 @@ impl Balance {
         .execute(pool)
         .await
         .unwrap();
+
+        // Now update the future balances (just in case there was a transaction updated in the
+        // past).
+
     }
 
     /// Gets the balance for the specified date. The date will be considered to be the first day of
@@ -80,8 +95,8 @@ impl Balance {
                         calendar: walker,
                         previous_credit: cred,
                         previous_debit: deb,
-                        credit: Decimal::new(0, 0),
-                        debit: Decimal::new(0, 0),
+                        credit: Cents::default(),
+                        debit: Cents::default(),
                     };
                     intermedium.save(pool).await;
 
@@ -92,17 +107,17 @@ impl Balance {
                     calendar: actual_date,
                     previous_credit: previous.credit,
                     previous_debit: previous.debit,
-                    credit: Decimal::new(0, 0),
-                    debit: Decimal::new(0, 0),
+                    credit: Cents::default(),
+                    debit: Cents::default(),
                 }
             } else {
                 // Easy! We are the first balance *ever*!
                 Self {
                     calendar: actual_date,
-                    previous_credit: Decimal::new(0, 0),
-                    previous_debit: Decimal::new(0, 0),
-                    credit: Decimal::new(0, 0),
-                    debit: Decimal::new(0, 0),
+                    previous_credit: Cents::default(),
+                    previous_debit: Cents::default(),
+                    credit: Cents::default(),
+                    debit: Cents::default(),
                 }
             }
         }

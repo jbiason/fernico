@@ -3,3 +3,4 @@ pub mod account;
 pub mod balance;
 pub mod category;
 pub mod movement;
+pub mod cents;

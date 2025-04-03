@@ -35,16 +35,6 @@ impl Account {
             .ok()
     }
 
-    /// Delete the current account.
-    pub async fn delete(&self, pool: &SqlitePool) {
-        let mut conn = pool.acquire().await.unwrap();
-        sqlx::query("DELETE FROM account WHERE id = $1")
-            .bind(&self.id)
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-    }
-
     /// Retrieve a list of accounts. Returns 50 elements,
     pub async fn list(pool: &SqlitePool) -> Vec<Account> {
         sqlx::query_as("SELECT id, name FROM account ORDER BY name")
