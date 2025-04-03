@@ -1,5 +1,6 @@
 use clap::Args;
-use sqlx::types::Decimal;
+
+use crate::models::cents::Cents;
 
 #[derive(Args)]
 pub struct DebitArgs {
@@ -7,7 +8,7 @@ pub struct DebitArgs {
     pub account: String,
 
     /// Value being extracted
-    pub value: Decimal,
+    pub value: Cents,
 
     /// Optional note.
     pub note: Option<String>,

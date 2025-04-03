@@ -1,11 +1,20 @@
 //! A numerical representation upon cents instead of floating value.
 
-use std::ops::{Add, Sub};
+use std::{
+    ops::{Add, Sub},
+    str::FromStr,
+};
 
 #[derive(sqlx::Type, Clone, Copy)]
 #[sqlx(transparent)]
 #[derive(PartialEq, PartialOrd)]
 pub struct Cents(i64);
+
+impl Cents {
+    pub fn is_empty(&self) -> bool {
+        self.0 == 0
+    }
+}
 
 impl Default for Cents {
     fn default() -> Self {
@@ -28,5 +37,19 @@ impl Sub for Cents {
     fn sub(self, rhs: Self) -> Self::Output {
         let new_value = self.0 - rhs.0;
         Self(new_value)
+    }
+}
+
+impl FromStr for Cents {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let mut frags = s.split('.');
+        let significant = frags.next().ok_or(String::from("Empty"))?;
+        let decimal = frags.next().unwrap_or("00");
+
+        let actual = format!("{}{:2<0}", significant, decimal);
+        let parsed = actual.parse::<i64>().or(Err(String::from("Invalid")))?;
+        Ok(Cents(parsed))
     }
 }

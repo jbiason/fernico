@@ -1,12 +1,12 @@
 use std::str::FromStr;
 
-use sqlx::{types::Decimal, SqlitePool};
+use sqlx::SqlitePool;
 use tokio::{
     fs::File,
     io::{AsyncBufReadExt, BufReader},
 };
 
-use crate::models::{account::Account, category::Category};
+use crate::models::{account::Account, category::Category, cents::Cents};
 
 pub mod args;
 
@@ -93,23 +93,22 @@ async fn import_entries(lines: &mut tokio::io::Lines<BufReader<File>>, pool: &Sq
         let debit = frags.next().unwrap_or("0");
         let description = frags.next().unwrap_or("");
 
-        let Ok(credit) = Decimal::from_str(credit) else {
+        let Ok(credit) = Cents::from_str(credit) else {
             println!("Line {count} has an invalid value for credit ({credit}); ignoring the line");
             continue;
         };
 
-        let Ok(debit) = Decimal::from_str(debit) else {
+        let Ok(debit) = Cents::from_str(debit) else {
             println!("Line {count} has an invalid value for debit ({debit}); ignoring the line");
             continue;
         };
 
-        if debit + credit == Decimal::new(0, 0) {
+        if (debit + credit).is_empty() {
             println!("Line {count} does not any credit or debit value; ignoring the line");
             continue;
         }
 
         let account = Account::get(account, pool).await;
         let category = Category::assert(category, pool).await;
-
     }
 }

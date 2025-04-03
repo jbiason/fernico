@@ -44,7 +44,7 @@ impl Balance {
         }
     }
 
-    /// Save/update the current balance in the database
+    /// Save/update the current balance in the database.
     pub async fn save(&self, pool: &SqlitePool) {
         sqlx::query(
             "INSERT INTO balance 
@@ -69,8 +69,21 @@ impl Balance {
 
         // Now update the future balances (just in case there was a transaction updated in the
         // past).
-
+        //self.futures(pool).await;
     }
+
+    /// Update all future balances from the current one.
+    //async fn futures(&self, pool: &SqlitePool) {
+    //    let mut credit = self.credit;
+    //    let mut debit = self.debit;
+    //
+    //    let mut conn = pool.acquire().await.unwrap();
+    //
+    //    let mut walker = self.calendar + Months::new(1);
+    //    while let Some(in_the_future) = Balance::get_by_date(&walker, &mut conn).await {
+    //
+    //    }
+    //}
 
     /// Gets the balance for the specified date. The date will be considered to be the first day of
     /// the month. A balance will *always* be returned, even if it there is no previous balance for
@@ -132,6 +145,8 @@ impl Balance {
             .ok()
     }
 
+    /// Returns the balance from before the specified date. If there isn't a previous balance,
+    /// returns `None`.
     async fn get_before(date: &NaiveDate, pool: &mut SqliteConnection) -> Option<Balance> {
         sqlx::query_as("SELECT calendar, previous_credit, previous_debit, credit, debit FROM balance WHERE date(calendar) < date($1) ORDER BY calendar")
             .bind(&date)

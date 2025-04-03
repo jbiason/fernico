@@ -1,5 +1,6 @@
 use clap::Args;
-use sqlx::types::Decimal;
+
+use crate::models::cents::Cents;
 
 #[derive(Args)]
 pub struct TransferArgs {
@@ -10,7 +11,7 @@ pub struct TransferArgs {
     pub credit: String,
 
     /// Value being transferred
-    pub value: Decimal,
+    pub value: Cents,
 
     /// Optional note
     pub note: Option<String>,

@@ -1,7 +1,8 @@
 //! Command line arguments for "credit".
 
 use clap::Args;
-use sqlx::types::Decimal;
+
+use crate::models::cents::Cents;
 
 #[derive(Args)]
 pub struct CreditArgs {
@@ -9,7 +10,7 @@ pub struct CreditArgs {
     pub account: String,
 
     /// Value being received
-    pub value: Decimal,
+    pub value: Cents,
 
     /// Optional note.
     pub note: Option<String>,

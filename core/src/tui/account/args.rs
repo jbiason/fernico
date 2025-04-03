@@ -7,9 +7,6 @@ pub enum AccountArgs {
     /// Add a new account
     Add(AddArgs),
 
-    /// Remove an account
-    Del(DelArgs),
-
     /// List the accounts
     List,
 }
