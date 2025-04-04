@@ -11,15 +11,16 @@ use std::{
 pub struct Cents(i64);
 
 impl Cents {
+    /// Create a new value with an empty result (zero).
+    pub fn empty() -> Self {
+        Self(0)
+    }
+
+    /// Check if the value is empty (zero).
     pub fn is_empty(&self) -> bool {
         self.0 == 0
     }
-}
 
-impl Default for Cents {
-    fn default() -> Self {
-        Self(0)
-    }
 }
 
 impl Add for Cents {

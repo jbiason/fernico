@@ -2,7 +2,9 @@
 
 use sqlx::{types::chrono::NaiveDate, SqlitePool};
 
-use super::{account::Account, balance::Balance, category::Category, cents::Cents};
+use super::{
+    acc_balance::AccBalance, account::Account, balance::Balance, category::Category, cents::Cents,
+};
 
 #[derive(sqlx::FromRow)]
 pub struct Movement {
@@ -52,7 +54,16 @@ impl Movement {
 
     pub async fn save(&self, pool: &SqlitePool) {
         // grab the previous balances
-        let global = Balance::get(&self.calendar, pool).await;
-        //let account = AccBalance::get(&self.calendar, &self.account, pool).await;
+        let mut global = Balance::get(&self.calendar, pool).await;
+        let mut account = AccBalance::get(&self.calendar, &self.account, pool).await;
+
+        // Update balances
+        global.balance.credit(&self.credit);
+        global.balance.debit(&self.debit);
+
+        account.balance.credit(&self.credit);
+        account.balance.debit(&self.debit);
+
+        // Save everything
     }
 }

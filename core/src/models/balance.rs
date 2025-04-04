@@ -1,47 +1,26 @@
 use chrono::{Datelike, Months, NaiveDate};
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::cents::Cents;
+use super::{balancing::Balancing, cents::Cents};
 
 #[derive(sqlx::FromRow)]
 pub struct Balance {
     pub calendar: NaiveDate,
-    pub previous_credit: Cents,
-    pub previous_debit: Cents,
-    pub credit: Cents,
-    pub debit: Cents,
+    #[sqlx(flatten)]
+    pub previous: Balancing,
+    #[sqlx(flatten)]
+    pub balance: Balancing,
 }
 
 impl Balance {
     /// Add some credit to the current balance.
-    pub fn credit(self, credit: Cents) -> Self {
-        let new_credit = self.credit + credit;
-        let new_debit = self.debit;
-        self.update(new_credit, new_debit)
+    pub fn credit(&mut self, credit: Cents) {
+        self.balance.credit(&credit);
     }
 
     /// Add some debit to the current balance.
-    pub fn debit(self, debit: Cents) -> Self {
-        let new_credit = self.credit;
-        let new_debit = self.debit + debit;
-        self.update(new_credit, new_debit)
-    }
-
-    /// Update the credit and debit values, keeping at least one as 0.
-    fn update(self, new_credit: Cents, new_debit: Cents) -> Self {
-        let (new_credit, new_debit) = {
-            if new_credit > new_debit {
-                (new_credit - new_debit, Cents::default())
-            } else {
-                (Cents::default(), new_debit - new_credit)
-            }
-        };
-
-        Self {
-            credit: new_credit,
-            debit: new_debit,
-            ..self
-        }
+    pub fn debit(&mut self, debit: Cents) {
+        self.balance.debit(&debit);
     }
 
     /// Save/update the current balance in the database.
@@ -59,31 +38,29 @@ impl Balance {
                 debit = $5",
         )
         .bind(&self.calendar)
-        .bind(&self.previous_credit)
-        .bind(&self.previous_debit)
-        .bind(&self.credit)
-        .bind(&self.debit)
+        .bind(&self.previous.credit)
+        .bind(&self.previous.debit)
+        .bind(&self.balance.credit)
+        .bind(&self.balance.debit)
         .execute(pool)
         .await
         .unwrap();
 
         // Now update the future balances (just in case there was a transaction updated in the
         // past).
-        //self.futures(pool).await;
+        self.futures(pool).await;
     }
 
     /// Update all future balances from the current one.
-    //async fn futures(&self, pool: &SqlitePool) {
-    //    let mut credit = self.credit;
-    //    let mut debit = self.debit;
-    //
-    //    let mut conn = pool.acquire().await.unwrap();
-    //
-    //    let mut walker = self.calendar + Months::new(1);
-    //    while let Some(in_the_future) = Balance::get_by_date(&walker, &mut conn).await {
-    //
-    //    }
-    //}
+    async fn futures(&self, pool: &SqlitePool) {
+        let mut credit = self.balance.credit;
+        let mut debit = self.balance.debit;
+
+        let mut conn = pool.acquire().await.unwrap();
+
+        let mut walker = self.calendar + Months::new(1);
+        while let Some(in_the_future) = Balance::get_by_date(&walker, &mut conn).await {}
+    }
 
     /// Gets the balance for the specified date. The date will be considered to be the first day of
     /// the month. A balance will *always* be returned, even if it there is no previous balance for
@@ -100,16 +77,14 @@ impl Balance {
         } else {
             if let Some(previous) = Balance::get_before(&actual_date, &mut conn).await {
                 let mut walker = previous.calendar + Months::new(1);
-                let cred = previous.credit;
-                let deb = previous.debit;
+                let cred = previous.balance.credit;
+                let deb = previous.balance.debit;
 
                 while walker < actual_date {
                     let intermedium = Balance {
                         calendar: walker,
-                        previous_credit: cred,
-                        previous_debit: deb,
-                        credit: Cents::default(),
-                        debit: Cents::default(),
+                        previous: Balancing::new(cred, deb),
+                        balance: Balancing::empty(),
                     };
                     intermedium.save(pool).await;
 
@@ -118,19 +93,15 @@ impl Balance {
 
                 Self {
                     calendar: actual_date,
-                    previous_credit: previous.credit,
-                    previous_debit: previous.debit,
-                    credit: Cents::default(),
-                    debit: Cents::default(),
+                    previous: previous.balance,
+                    balance: Balancing::empty(),
                 }
             } else {
                 // Easy! We are the first balance *ever*!
                 Self {
                     calendar: actual_date,
-                    previous_credit: Cents::default(),
-                    previous_debit: Cents::default(),
-                    credit: Cents::default(),
-                    debit: Cents::default(),
+                    previous: Balancing::empty(),
+                    balance: Balancing::empty(),
                 }
             }
         }
