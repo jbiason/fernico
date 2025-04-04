@@ -1,12 +1,13 @@
 use std::str::FromStr;
 
+use chrono::NaiveDate;
 use sqlx::SqlitePool;
 use tokio::{
     fs::File,
     io::{AsyncBufReadExt, BufReader},
 };
 
-use crate::models::{account::Account, category::Category, cents::Cents};
+use crate::models::{account::Account, category::Category, cents::Cents, movement::Movement};
 
 pub mod args;
 
@@ -84,6 +85,11 @@ async fn import_entries(lines: &mut tokio::io::Lines<BufReader<File>>, pool: &Sq
             continue;
         };
 
+        let Ok(date) = NaiveDate::from_str(date) else {
+            println!("Line {count} does not have a valid date; ignoring the line");
+            continue;
+        };
+
         let Some(category) = frags.next() else {
             println!("Line {count} does not have a category; ignoring the line");
             continue;
@@ -91,7 +97,7 @@ async fn import_entries(lines: &mut tokio::io::Lines<BufReader<File>>, pool: &Sq
 
         let credit = frags.next().unwrap_or("0");
         let debit = frags.next().unwrap_or("0");
-        let description = frags.next().unwrap_or("");
+        let description = frags.next().map(|x| x.to_string());
 
         let Ok(credit) = Cents::from_str(credit) else {
             println!("Line {count} has an invalid value for credit ({credit}); ignoring the line");
@@ -108,7 +114,13 @@ async fn import_entries(lines: &mut tokio::io::Lines<BufReader<File>>, pool: &Sq
             continue;
         }
 
-        let account = Account::get(account, pool).await;
+        let Some(account) = Account::get(account, pool).await else {
+            println!("Line {count} does not have a valid account id; ignoring the line");
+            continue;
+        };
         let category = Category::assert(category, pool).await;
+
+        let movement = Movement::new(date, account, category, credit, debit, description);
+        movement.save(pool).await;
     }
 }

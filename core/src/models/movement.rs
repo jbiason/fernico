@@ -25,6 +25,7 @@ impl Movement {
         category: Category,
         credit: Cents,
         debit: Cents,
+        description: Option<String>
     ) -> Self {
         Self {
             id: None,
@@ -33,7 +34,7 @@ impl Movement {
             category,
             credit,
             debit,
-            description: None,
+            description,
             related: None,
         }
     }
@@ -65,5 +66,24 @@ impl Movement {
         account.balance.debit(&self.debit);
 
         // Save everything
+        global.save(pool).await;
+        account.save(pool).await;
+
+        let mut conn = pool.acquire().await.unwrap();
+        sqlx::query(
+            "INSERT INTO movement
+            (calendar, account, category, credit, debit, description)
+            values
+            ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(&self.calendar)
+        .bind(&self.account.id)
+        .bind(&self.category.id)
+        .bind(&self.credit)
+        .bind(&self.debit)
+        .bind(&self.description)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
     }
 }

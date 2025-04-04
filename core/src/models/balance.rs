@@ -46,20 +46,8 @@ impl Balance {
         .await
         .unwrap();
 
-        // Now update the future balances (just in case there was a transaction updated in the
-        // past).
-        self.futures(pool).await;
-    }
-
-    /// Update all future balances from the current one.
-    async fn futures(&self, pool: &SqlitePool) {
-        let mut credit = self.balance.credit;
-        let mut debit = self.balance.debit;
-
-        let mut conn = pool.acquire().await.unwrap();
-
-        let mut walker = self.calendar + Months::new(1);
-        while let Some(in_the_future) = Balance::get_by_date(&walker, &mut conn).await {}
+        // XXX update future balances, in case someone added a movement in the past and this is not
+        //     the last balance we have.
     }
 
     /// Gets the balance for the specified date. The date will be considered to be the first day of
