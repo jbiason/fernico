@@ -2,7 +2,7 @@
 
 use super::cents::Cents;
 
-#[derive(sqlx::FromRow)]
+#[derive(sqlx::FromRow, Debug)]
 pub struct Balancing {
     pub credit: Cents,
     pub debit: Cents,

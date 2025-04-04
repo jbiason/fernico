@@ -86,7 +86,7 @@ impl AccBalance {
         account: &Account,
         conn: &mut SqliteConnection,
     ) -> Option<AccBalance> {
-        sqlx::query_as("SELECT calendar, account, previous_credit, previous_debit, credit, debit WHERE calendar = $1 AND account = $2")
+        sqlx::query_as("SELECT calendar, account, previous_credit, previous_debit, credit, debit FROM acc_balance WHERE calendar = $1 AND account = $2")
             .bind(&date)
             .bind(&account.id)
             .fetch_one(conn)
@@ -98,7 +98,7 @@ impl AccBalance {
         account: &Account,
         conn: &mut SqliteConnection,
     ) -> Option<AccBalance> {
-        sqlx::query_as("SELECT calendar, account, previous_credit, previous_debit, credit, debit WHERE account = $2 AND date(calendar) < date($1) ORDER BY calendar")
+        sqlx::query_as("SELECT calendar, account, previous_credit, previous_debit, credit, debit FROM acc_balance WHERE account = $2 AND date(calendar) < date($1) ORDER BY calendar")
             .bind(&date)
             .bind(&account.id)
             .fetch_one(conn)

@@ -5,9 +5,8 @@ use std::{
     str::FromStr,
 };
 
-#[derive(sqlx::Type, Clone, Copy)]
+#[derive(sqlx::Type, Clone, Copy, PartialEq, PartialOrd, Debug)]
 #[sqlx(transparent)]
-#[derive(PartialEq, PartialOrd)]
 pub struct Cents(i64);
 
 impl Cents {
@@ -20,7 +19,6 @@ impl Cents {
     pub fn is_empty(&self) -> bool {
         self.0 == 0
     }
-
 }
 
 impl Add for Cents {
@@ -52,5 +50,11 @@ impl FromStr for Cents {
         let actual = format!("{}{:2<0}", significant, decimal);
         let parsed = actual.parse::<i64>().or(Err(String::from("Invalid")))?;
         Ok(Cents(parsed))
+    }
+}
+
+impl From<i64> for Cents {
+    fn from(value: i64) -> Self {
+        Self(value)
     }
 }

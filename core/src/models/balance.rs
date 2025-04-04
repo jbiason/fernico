@@ -1,28 +1,34 @@
+use std::str::FromStr;
+
 use chrono::{Datelike, Months, NaiveDate};
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{prelude::FromRow, sqlite::SqliteRow, Row, SqliteConnection, SqlitePool};
 
-use super::{balancing::Balancing, cents::Cents};
+use super::balancing::Balancing;
 
-#[derive(sqlx::FromRow)]
+#[derive(Debug)]
 pub struct Balance {
     pub calendar: NaiveDate,
-    #[sqlx(flatten)]
     pub previous: Balancing,
-    #[sqlx(flatten)]
     pub balance: Balancing,
 }
 
+impl FromRow<'_, SqliteRow> for Balance {
+    fn from_row(row: &'_ SqliteRow) -> Result<Self, sqlx::Error> {
+        let calendar = row.try_get("calendar").unwrap();
+        let previous_credit = row.try_get::<i64, &str>("previous_credit").unwrap();
+        let previous_debit = row.try_get::<i64, &str>("previous_debit").unwrap();
+        let credit = row.try_get::<i64, &str>("credit").unwrap();
+        let debit = row.try_get::<i64, &str>("debit").unwrap();
+
+        Ok(Self {
+            calendar: NaiveDate::from_str(calendar).unwrap(),
+            previous: Balancing::new(previous_credit.into(), previous_debit.into()),
+            balance: Balancing::new(credit.into(), debit.into()),
+        })
+    }
+}
+
 impl Balance {
-    /// Add some credit to the current balance.
-    pub fn credit(&mut self, credit: Cents) {
-        self.balance.credit(&credit);
-    }
-
-    /// Add some debit to the current balance.
-    pub fn debit(&mut self, debit: Cents) {
-        self.balance.debit(&debit);
-    }
-
     /// Save/update the current balance in the database.
     pub async fn save(&self, pool: &SqlitePool) {
         sqlx::query(
@@ -32,7 +38,7 @@ impl Balance {
             ($1, $2, $3, $4, $5)
             ON CONFLICT (calendar)
             DO UPDATE SET
-        previous_credit = $2,
+                previous_credit = $2,
                 previous_debit = $3,
                 credit = $4,
                 debit = $5",
@@ -64,6 +70,7 @@ impl Balance {
             current
         } else {
             if let Some(previous) = Balance::get_before(&actual_date, &mut conn).await {
+                println!("previous={previous:?}");
                 let mut walker = previous.calendar + Months::new(1);
                 let cred = previous.balance.credit;
                 let deb = previous.balance.debit;
