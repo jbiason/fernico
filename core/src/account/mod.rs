@@ -1,4 +1,6 @@
-use sqlx::SqlitePool;
+use std::ops::Deref;
+
+use crate::Connection;
 
 #[derive(sqlx::FromRow)]
 pub struct Account {
@@ -16,7 +18,7 @@ impl Account {
     }
 
     /// Save the current account in the database.
-    pub async fn save(&self, pool: &SqlitePool) {
+    pub async fn save(&self, pool: &Connection) {
         let mut conn = pool.acquire().await.unwrap();
         sqlx::query("INSERT INTO account (id, name) VALUES ($1, $2)")
             .bind(&self.id)
@@ -27,18 +29,18 @@ impl Account {
     }
 
     /// Retrieve the account with the specified identifier.
-    pub async fn get(id: &str, pool: &SqlitePool) -> Option<Self> {
+    pub async fn get(id: &str, pool: &Connection) -> Option<Self> {
         sqlx::query_as("SELECT id, name from ACCOUNT where id = $1")
             .bind(id)
-            .fetch_one(pool)
+            .fetch_one(pool.deref())
             .await
             .ok()
     }
 
     /// Retrieve a list of accounts. Returns 50 elements,
-    pub async fn list(pool: &SqlitePool) -> Vec<Account> {
+    pub async fn all(pool: &Connection) -> Vec<Account> {
         sqlx::query_as("SELECT id, name FROM account ORDER BY name")
-            .fetch_all(pool)
+            .fetch_all(pool.deref())
             .await
             .unwrap()
     }

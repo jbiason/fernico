@@ -1,11 +1,10 @@
-use std::str::FromStr;
+use std::{ops::Deref, str::FromStr};
 
 use chrono::{Datelike, Months, NaiveDate};
-use sqlx::{prelude::FromRow, sqlite::SqliteRow, Row, SqliteConnection, SqlitePool};
+use sqlx::{prelude::FromRow, sqlite::SqliteRow, Row};
 
-use super::balancing::Balancing;
+use crate::{balancing::Balancing, Connection};
 
-#[derive(Debug)]
 pub struct Balance {
     pub calendar: NaiveDate,
     pub previous: Balancing,
@@ -30,7 +29,7 @@ impl FromRow<'_, SqliteRow> for Balance {
 
 impl Balance {
     /// Save/update the current balance in the database.
-    pub async fn save(&self, pool: &SqlitePool) {
+    pub async fn save(&self, pool: &Connection) {
         sqlx::query(
             "INSERT INTO balance 
             (calendar, previous_credit, previous_debit, credit, debit)
@@ -48,7 +47,7 @@ impl Balance {
         .bind(&self.previous.debit)
         .bind(&self.balance.credit)
         .bind(&self.balance.debit)
-        .execute(pool)
+        .execute(pool.deref())
         .await
         .unwrap();
 
@@ -63,14 +62,12 @@ impl Balance {
     /// Note that, if a new entry is created, it is not automatically saved. The expected workflow
     /// it is either to display this zeroed balance, or to update it with new credit/debit values,
     /// and *then* saved.
-    pub async fn get(date: &NaiveDate, pool: &SqlitePool) -> Self {
-        let mut conn = pool.acquire().await.unwrap();
+    pub async fn get(date: &NaiveDate, pool: &Connection) -> Self {
         let actual_date = date.with_day(1).unwrap();
-        if let Some(current) = Balance::get_by_date(&actual_date, &mut conn).await {
+        if let Some(current) = Balance::get_by_date(&actual_date, pool).await {
             current
         } else {
-            if let Some(previous) = Balance::get_before(&actual_date, &mut conn).await {
-                println!("previous={previous:?}");
+            if let Some(previous) = Balance::get_before(&actual_date, pool).await {
                 let mut walker = previous.calendar + Months::new(1);
                 let cred = previous.balance.credit;
                 let deb = previous.balance.debit;
@@ -103,20 +100,20 @@ impl Balance {
     }
 
     /// Get a balance for the specified date. If there isn't one, returns `None`.
-    async fn get_by_date(date: &NaiveDate, pool: &mut SqliteConnection) -> Option<Balance> {
+    async fn get_by_date(date: &NaiveDate, pool: &Connection) -> Option<Balance> {
         sqlx::query_as("SELECT calendar, previous_credit, previous_debit, credit, debit FROM balance WHERE calendar = $1")
             .bind(&date)
-            .fetch_one(pool)
+            .fetch_one(pool.deref())
             .await
             .ok()
     }
 
     /// Returns the balance from before the specified date. If there isn't a previous balance,
     /// returns `None`.
-    async fn get_before(date: &NaiveDate, pool: &mut SqliteConnection) -> Option<Balance> {
+    async fn get_before(date: &NaiveDate, pool: &Connection) -> Option<Balance> {
         sqlx::query_as("SELECT calendar, previous_credit, previous_debit, credit, debit FROM balance WHERE date(calendar) < date($1) ORDER BY calendar")
             .bind(&date)
-            .fetch_one(pool)
+            .fetch_one(pool.deref())
             .await
             .ok()
     }

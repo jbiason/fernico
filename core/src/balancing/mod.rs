@@ -1,6 +1,6 @@
-//! Generic structure to hold the credit and debit values.
+//! Common elements for balances.
 
-use super::cents::Cents;
+use crate::Cents;
 
 #[derive(sqlx::FromRow, Debug)]
 pub struct Balancing {
@@ -46,3 +46,4 @@ impl Balancing {
         }
     }
 }
+

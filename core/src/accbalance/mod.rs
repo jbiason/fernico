@@ -1,7 +1,10 @@
-//! Balance for accounts
+//! Balances for accounts.
+
+use std::ops::Deref;
 
 use chrono::{Datelike, Months, NaiveDate};
-use sqlx::{SqliteConnection, SqlitePool};
+
+use crate::Connection;
 
 use super::{account::Account, balancing::Balancing};
 
@@ -16,7 +19,7 @@ pub struct AccBalance {
 }
 
 impl AccBalance {
-    pub async fn save(&self, pool: &SqlitePool) {
+    pub async fn save(&self, pool: &Connection) {
         sqlx::query(
             "INSERT INTO acc_balance 
             (calendar, account, previous_credit, previous_debit, credit, debit)
@@ -35,18 +38,17 @@ impl AccBalance {
         .bind(&self.previous.debit)
         .bind(&self.balance.credit)
         .bind(&self.balance.debit)
-        .execute(pool)
+        .execute(pool.deref())
         .await
         .unwrap();
     }
 
-    pub async fn get(date: &NaiveDate, account: &Account, pool: &SqlitePool) -> Self {
-        let mut conn = pool.acquire().await.unwrap();
+    pub async fn get(date: &NaiveDate, account: &Account, pool: &Connection) -> Self {
         let actual_date = date.with_day(1).unwrap();
-        if let Some(current) = AccBalance::get_by_date(&actual_date, account, &mut conn).await {
+        if let Some(current) = AccBalance::get_by_date(&actual_date, account, &pool).await {
             current
         } else {
-            if let Some(previous) = AccBalance::get_before(&actual_date, account, &mut conn).await {
+            if let Some(previous) = AccBalance::get_before(&actual_date, account, &pool).await {
                 let mut walker = previous.calendar + Months::new(1);
                 let cred = previous.balance.credit;
                 let deb = previous.balance.debit;
@@ -84,24 +86,24 @@ impl AccBalance {
     async fn get_by_date(
         date: &NaiveDate,
         account: &Account,
-        conn: &mut SqliteConnection,
+        conn: &Connection,
     ) -> Option<AccBalance> {
         sqlx::query_as("SELECT calendar, account, previous_credit, previous_debit, credit, debit FROM acc_balance WHERE calendar = $1 AND account = $2")
             .bind(&date)
             .bind(&account.id)
-            .fetch_one(conn)
+            .fetch_one(conn.deref())
             .await.ok()
     }
 
     async fn get_before(
         date: &NaiveDate,
         account: &Account,
-        conn: &mut SqliteConnection,
+        conn: &Connection,
     ) -> Option<AccBalance> {
         sqlx::query_as("SELECT calendar, account, previous_credit, previous_debit, credit, debit FROM acc_balance WHERE account = $2 AND date(calendar) < date($1) ORDER BY calendar")
             .bind(&date)
             .bind(&account.id)
-            .fetch_one(conn)
+            .fetch_one(conn.deref())
             .await.ok()
     }
 }

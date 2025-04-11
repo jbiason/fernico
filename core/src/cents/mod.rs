@@ -58,3 +58,4 @@ impl From<i64> for Cents {
         Self(value)
     }
 }
+

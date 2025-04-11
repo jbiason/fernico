@@ -1,4 +1,8 @@
-use sqlx::{SqliteConnection, SqlitePool};
+//! Category management.
+
+use std::ops::Deref;
+
+use crate::Connection;
 
 #[derive(sqlx::FromRow, Debug)]
 pub struct Category {
@@ -30,7 +34,8 @@ impl Category {
         }
     }
 
-    pub async fn save(&self, conn: &mut SqliteConnection) {
+    pub async fn save(&self, conn: &Connection) {
+        let mut conn = conn.acquire().await.unwrap();
         let query = if self.id.is_some() {
             if self.parent.is_some() {
                 sqlx::query("UPDATE category SET name = $1, parent = $2 WHERE id = $3")
@@ -50,16 +55,12 @@ impl Category {
         query.execute(&mut *conn).await.unwrap();
     }
 
-    pub async fn get(
-        parent: Option<&Category>,
-        name: &str,
-        conn: &mut SqliteConnection,
-    ) -> Option<Category> {
+    pub async fn get(parent: Option<&Category>, name: &str, conn: &Connection) -> Option<Category> {
         if let Some(parent) = &parent {
             sqlx::query_as("SELECT id, name, parent FROM category WHERE parent = $1 AND name = $2")
                 .bind(&parent.id)
                 .bind(name)
-                .fetch_one(&mut *conn)
+                .fetch_one(conn.deref())
                 .await
                 .ok()
         } else {
@@ -67,19 +68,18 @@ impl Category {
                 "SELECT id, name, parent FROM category WHERE name = $1 AND parent IS NULL",
             )
             .bind(name)
-            .fetch_one(&mut *conn)
+            .fetch_one(conn.deref())
             .await
             .ok()
         }
     }
 
-    pub async fn assert(path: &str, pool: &SqlitePool) -> Category {
+    pub async fn assert(path: &str, pool: &Connection) -> Category {
         let mut category: Option<Category> = None;
         let mut walker = path.split('/');
-        let mut conn = pool.acquire().await.unwrap();
 
         while let Some(frag) = walker.next() {
-            let existing = Category::get(category.as_ref(), frag, &mut conn).await;
+            let existing = Category::get(category.as_ref(), frag, pool).await;
             if existing.is_some() {
                 category = existing;
             } else {
@@ -93,16 +93,16 @@ impl Category {
                 };
                 // XXX save() could return the ID of the saved category and avoid this whole
                 //     "seach again" mess, but I'm kinda lazy atm.
-                new.save(&mut conn).await;
+                new.save(pool).await;
 
-                let updated = Category::get(category.as_ref(), frag, &mut conn).await;
+                let updated = Category::get(category.as_ref(), frag, pool).await;
                 category = Some(updated.unwrap());
             }
         }
         category.unwrap()
     }
 
-    pub async fn search(path: &str, conn: &mut SqliteConnection) -> Option<Category> {
+    pub async fn search(path: &str, conn: &Connection) -> Option<Category> {
         let mut category: Option<Category> = None;
         let mut walker = path.split('/');
         while let Some(frag) = walker.next() {
@@ -116,7 +116,7 @@ impl Category {
         category
     }
 
-    pub async fn delete(&self, pool: &SqlitePool) {
+    pub async fn delete(&self, pool: &Connection) {
         let mut conn = pool.acquire().await.unwrap();
         sqlx::query("DELETE FROM category WHERE id = $1")
             .bind(&self.id)
