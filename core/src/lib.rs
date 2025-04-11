@@ -15,3 +15,5 @@ pub use category::Category;
 pub use cents::Cents;
 pub use connection::Connection;
 pub use import::import;
+pub use import::ImportError;
+pub use movement::Movement;

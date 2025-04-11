@@ -4,10 +4,10 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
-struct Arg {
+pub(crate) struct Arg {
     /// Path where Fernico will store its database
     #[arg(default_value = "./", env = "FERNICO_DB_PATH")]
-    base: PathBuf,
+    pub(crate) base: PathBuf,
 
     #[command(subcommand)]
     pub command: Commands,

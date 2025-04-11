@@ -8,7 +8,7 @@ use tokio::{
     io::{BufReader, Lines},
 };
 
-use crate::{Account, Category, Cents, Connection};
+use crate::{Account, Category, Cents, Connection, Movement};
 
 use super::errors::ImportError;
 
@@ -62,7 +62,7 @@ pub async fn import(
             continue;
         };
 
-        let description = frags.next().unwrap_or("");
+        let description = frags.next().map(|x| x.to_string());
 
         let Some(account) = Account::get(account, pool).await else {
             errors.push(ImportError::AccoutDoesntExist(count));

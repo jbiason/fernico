@@ -272,6 +272,7 @@ dependencies = [
  "chrono",
  "clap",
  "sqlx",
+ "thiserror",
  "tokio",
 ]
 

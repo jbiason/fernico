@@ -1,6 +1,5 @@
 use std::path::Path;
 
-use errors::ImportError;
 use tokio::{
     fs::File,
     io::{AsyncBufReadExt, BufReader},
@@ -11,6 +10,8 @@ use crate::Connection;
 mod accounts;
 mod errors;
 mod movements;
+
+pub use errors::ImportError;
 
 pub async fn import(filename: &Path, pool: &Connection) -> Result<(), ImportError> {
     let file = File::open(filename)
@@ -31,8 +32,8 @@ pub async fn import(filename: &Path, pool: &Connection) -> Result<(), ImportErro
 
     if field2 == Some("name") {
         accounts::import(&mut lines, pool).await
-    } else if fileld2 == Some("date") {
-        movements::import(&mut lines, connection).await
+    } else if field2 == Some("date") {
+        movements::import(&mut lines, pool).await
     } else {
         Err(ImportError::UnknownFormat)
     }
