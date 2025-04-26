@@ -4,9 +4,22 @@ use core::Connection;
 use std::path::Path;
 
 use clap::Parser;
+use tracing::level_filters::LevelFilter;
+use tracing_subscriber::prelude::*;
+use tracing_subscriber::EnvFilter;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    let env_filter = EnvFilter::builder()
+        .with_default_directive(LevelFilter::OFF.into())
+        .with_env_var("RUST_LOG")
+        .from_env()
+        .unwrap();
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(env_filter)
+        .init();
+
     let args = args::Arg::parse();
     let connection = core::Connection::new(&args.base).await;
 

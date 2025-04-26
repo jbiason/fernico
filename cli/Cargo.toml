@@ -8,3 +8,5 @@ authors.workspace = true
 tokio = { workspace = true }
 clap = { version = "4.5.32", features = ["derive", "env"] }
 core = { path = "../core" }
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.19", features = [ "env-filter" ] }
