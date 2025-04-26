@@ -2,7 +2,7 @@ use std::ops::Deref;
 
 use crate::Connection;
 
-#[derive(sqlx::FromRow)]
+#[derive(sqlx::FromRow, Debug)]
 pub struct Account {
     pub id: String,
     pub name: String,

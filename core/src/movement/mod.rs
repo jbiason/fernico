@@ -2,9 +2,9 @@
 
 use chrono::NaiveDate;
 
-use crate::{AccBalance, Account, Balance, Category, Cents, Connection};
+use crate::{balancing::Balancing, index, Account, Category, Cents, Connection};
 
-#[derive(sqlx::FromRow)]
+#[derive(sqlx::FromRow, Debug)]
 pub struct Movement {
     pub id: Option<i32>,
     pub calendar: NaiveDate,
@@ -53,18 +53,17 @@ impl Movement {
 
     pub async fn save(&self, pool: &Connection) {
         // grab the previous balances
-        let mut global = Balance::get(&self.calendar, pool).await;
-        let mut account = AccBalance::get(&self.calendar, &self.account, pool).await;
-
-        // Update balances
-        global.balance.credit(&self.credit);
-        global.balance.debit(&self.debit);
-
-        account.balance.credit(&self.credit);
-        account.balance.debit(&self.debit);
-
-        // Save everything
+        let global_idx = index::General::new(&self.calendar);
+        let mut global = Balancing::new(global_idx, pool).await;
+        global.credit(&self.credit);
+        global.debit(&self.debit);
+        tracing::debug!(?self, ?global);
         global.save(pool).await;
+
+        let acc_idx = index::Account::new(&self.calendar, self.account.id.to_string());
+        let mut account = Balancing::new(acc_idx, pool).await;
+        account.credit(&self.credit);
+        account.debit(&self.debit);
         account.save(pool).await;
 
         let mut conn = pool.acquire().await.unwrap();
