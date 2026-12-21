@@ -54,6 +54,9 @@ pub enum Commands {
 
     /// Regenerate account files and Previous balance lines from the month files
     Rebuild,
+
+    /// Start the TUI (the same as running fernico without a command)
+    Tui,
 }
 
 #[derive(Subcommand)]

@@ -348,11 +348,13 @@ fn unreadable_data_exits_with_3() {
 }
 
 #[test]
-fn unimplemented_commands_say_so() {
+fn the_tui_needs_a_terminal() {
     let data = Data::new();
-    data.run(&[])
-        .code(1)
-        .stderr(predicate::str::contains("TUI is not implemented yet"));
+    for args in [&[][..], &["tui"][..]] {
+        data.run(args)
+            .code(1)
+            .stderr("fernico: the TUI needs a terminal; see `fernico --help` for the commands\n");
+    }
 }
 
 fn write_input(data: &Data, name: &str, text: &str) -> String {

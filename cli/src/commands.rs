@@ -77,9 +77,7 @@ type Outcome = Result<(), Failure>;
 
 pub fn run(data: &DataDir, command: Option<Commands>) -> Outcome {
     match command {
-        None => Err(Failure::Usage(
-            "the TUI is not implemented yet; see `fernico --help` for the commands".into(),
-        )),
+        None | Some(Commands::Tui) => crate::tui::run(data),
         Some(Commands::Account(command)) => account(data, command),
         Some(Commands::Credit(args)) => add_entry(data, args, Kind::Income),
         Some(Commands::Debit(args)) => add_entry(data, args, Kind::Expense),
