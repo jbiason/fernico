@@ -322,6 +322,25 @@ impl Ledger {
         Ok(self.insert(entry))
     }
 
+    /// Adds several entries as one change, in order. If any of them is invalid, none is added.
+    /// Entries on the same day keep their order, after any existing entries for that day.
+    ///
+    /// Returns how many entries were added.
+    pub fn add_entries(
+        &mut self,
+        entries: impl IntoIterator<Item = Entry>,
+    ) -> Result<usize, LedgerError> {
+        let entries: Vec<Entry> = entries.into_iter().collect();
+        for entry in &entries {
+            self.validate(entry)?;
+        }
+        let count = entries.len();
+        for entry in entries {
+            self.insert(entry);
+        }
+        Ok(count)
+    }
+
     /// Replaces an entry. `expected` is the entry as the caller last saw it: if the entry at `id`
     /// is no longer that, the edit is refused, because the data changed on disk in the meantime.
     ///

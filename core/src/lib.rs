@@ -7,6 +7,7 @@
 mod account;
 mod cents;
 mod entry;
+mod import;
 mod ledger;
 mod month;
 mod problem;
@@ -18,6 +19,7 @@ mod verify;
 pub use account::{Account, Shortcut};
 pub use cents::{Cents, ParseCentsError};
 pub use entry::{Amount, Description, Entry, Kind, Tags};
+pub use import::parse_import;
 pub use ledger::{EntryId, Ledger, LedgerError, Scope, Usage};
 pub use month::{ParseYearMonthError, YearMonth};
 pub use problem::Problem;

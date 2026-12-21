@@ -1,18 +1,21 @@
 //! What each command does (PRD §9).
 
 use std::{
-    fmt,
+    collections::BTreeMap,
+    fmt, fs,
     io::{self, BufRead, IsTerminal, Write},
     process::ExitCode,
 };
 
 use chrono::{Local, NaiveDate};
 use fernico_core::{
-    verify, Account, DataDir, Description, Entry, Kind, Ledger, LedgerError, Scope, Shortcut,
-    StoreError, ValidationError, YearMonth,
+    parse_import, verify, Account, Cents, DataDir, Description, Entry, Kind, Ledger, LedgerError,
+    Scope, Shortcut, StoreError, ValidationError, YearMonth,
 };
 
-use crate::args::{AccountArgs, AccountCommand, Commands, EntryArgs, RemoveArgs, TransferArgs};
+use crate::args::{
+    AccountArgs, AccountCommand, Commands, EntryArgs, ImportArgs, RemoveArgs, TransferArgs,
+};
 
 /// Why a command failed, and with which exit code.
 #[derive(Debug)]
@@ -81,9 +84,7 @@ pub fn run(data: &DataDir, command: Option<Commands>) -> Outcome {
         Some(Commands::Credit(args)) => add_entry(data, args, Kind::Income),
         Some(Commands::Debit(args)) => add_entry(data, args, Kind::Expense),
         Some(Commands::Transfer(args)) => transfer(data, args),
-        Some(Commands::Import(_)) => Err(Failure::Usage(
-            "the `import` command is not implemented yet".into(),
-        )),
+        Some(Commands::Import(args)) => import(data, args),
         Some(Commands::Check) => check(data),
         Some(Commands::Rebuild) => rebuild(data),
     }
@@ -261,6 +262,179 @@ fn describe(entry: &Entry) -> String {
 fn balance(ledger: &Ledger, account: &Shortcut, month: YearMonth) -> String {
     let balance = ledger.closing_balance(&Scope::Account(account.clone()), month);
     format!("Balance of {account} at the end of {month}: {balance}")
+}
+
+// ----- Import -----
+
+fn import(data: &DataDir, args: ImportArgs) -> Outcome {
+    let name = args.file.display().to_string();
+    let text = match fs::read_to_string(&args.file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            return Err(Failure::Usage(format!("{name} is not valid UTF-8")))
+        }
+        Err(error) => return Err(Failure::Io(format!("cannot read {name}: {error}"))),
+    };
+    let entries = match parse_import(&text, &args.account, &name) {
+        Ok(entries) => entries,
+        Err(problems) => {
+            for problem in &problems {
+                eprintln!("{problem}");
+            }
+            return Err(Failure::Usage(format!(
+                "{} in {name}; nothing was imported",
+                plural(problems.len(), "invalid line", "invalid lines")
+            )));
+        }
+    };
+    if entries.is_empty() {
+        return Err(Failure::Usage(format!(
+            "{name} has no entries; nothing was imported"
+        )));
+    }
+
+    if args.dry_run {
+        let mut ledger = data.load()?;
+        let report = ImportReport::apply(&mut ledger, &args.account, entries)?;
+        println!("{}", report.dry_run());
+    } else {
+        let (report, _) =
+            data.update(|ledger| ImportReport::apply(ledger, &args.account, entries))?;
+        println!("{}", report.done());
+    }
+    Ok(())
+}
+
+/// What an import changes.
+struct ImportReport {
+    account: Shortcut,
+    description: String,
+    per_month: BTreeMap<YearMonth, usize>,
+    new_months: Vec<YearMonth>,
+    before: Cents,
+    after: Cents,
+}
+
+impl ImportReport {
+    /// Adds the entries to the ledger, as one change, and describes what changed.
+    fn apply(
+        ledger: &mut Ledger,
+        account: &Shortcut,
+        entries: Vec<Entry>,
+    ) -> Result<Self, LedgerError> {
+        let scope = Scope::Account(account.clone());
+        let before_range = ledger.range();
+        let before = ledger.total_balance(&scope);
+        let mut per_month = BTreeMap::new();
+        for entry in &entries {
+            *per_month.entry(entry.month()).or_insert(0) += 1;
+        }
+
+        ledger.add_entries(entries)?;
+
+        let (first, last) = ledger.range().expect("entries were added");
+        let new_months = first
+            .through(last)
+            .filter(|month| {
+                before_range
+                    .is_none_or(|(old_first, old_last)| *month < old_first || *month > old_last)
+            })
+            .collect();
+        Ok(Self {
+            account: account.clone(),
+            description: ledger
+                .account(account)
+                .expect("validated")
+                .description()
+                .to_string(),
+            per_month,
+            new_months,
+            before,
+            after: ledger.total_balance(&scope),
+        })
+    }
+
+    fn count(&self) -> String {
+        plural(self.per_month.values().sum(), "entry", "entries")
+    }
+
+    fn footer(&self) -> String {
+        format!(
+            "New months: {}\nBalance of {} through all months: {} → {}",
+            month_ranges(&self.new_months),
+            self.account,
+            self.before,
+            self.after
+        )
+    }
+
+    fn dry_run(&self) -> String {
+        let mut lines = vec![format!(
+            "Would import {} into {} ({}):",
+            self.count(),
+            self.account,
+            self.description
+        )];
+        for (month, count) in &self.per_month {
+            lines.push(format!("  {month}  {}", plural(*count, "entry", "entries")));
+        }
+        lines.push(self.footer());
+        lines.push("Nothing was written (--dry-run).".to_string());
+        lines.join("\n")
+    }
+
+    fn done(&self) -> String {
+        let first = self.per_month.keys().next().expect("at least one entry");
+        let last = self
+            .per_month
+            .keys()
+            .next_back()
+            .expect("at least one entry");
+        let span = if first == last {
+            format!("in {first}")
+        } else {
+            format!("from {first} to {last}")
+        };
+        format!(
+            "Imported {} into {} ({}), {span}.\n{}",
+            self.count(),
+            self.account,
+            self.description,
+            self.footer()
+        )
+    }
+}
+
+/// Months as contiguous spans: `2025-01 to 2025-03, 2027-01 (4 months)`, or `none`.
+fn month_ranges(months: &[YearMonth]) -> String {
+    let mut iter = months.iter().copied();
+    let Some(mut start) = iter.next() else {
+        return "none".to_string();
+    };
+    let span = |a: YearMonth, b: YearMonth| {
+        if a == b {
+            a.to_string()
+        } else {
+            format!("{a} to {b}")
+        }
+    };
+    let mut parts = Vec::new();
+    let mut end = start;
+    for month in iter {
+        if month == end.next() {
+            end = month;
+        } else {
+            parts.push(span(start, end));
+            start = month;
+            end = month;
+        }
+    }
+    parts.push(span(start, end));
+    format!(
+        "{} ({})",
+        parts.join(", "),
+        plural(months.len(), "month", "months")
+    )
 }
 
 // ----- Maintenance -----

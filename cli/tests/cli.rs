@@ -353,7 +353,142 @@ fn unimplemented_commands_say_so() {
     data.run(&[])
         .code(1)
         .stderr(predicate::str::contains("TUI is not implemented yet"));
-    data.run(&["import", "bank", "loan.tsv"])
+}
+
+fn write_input(data: &Data, name: &str, text: &str) -> String {
+    let path = data.path().join(name);
+    fs::write(&path, text).unwrap();
+    path.display().to_string()
+}
+
+/// A loan received in 2026-12 and paid in three instalments, listed out of order.
+const LOAN: &str = "2027-02-10\tCar loan 2/3\tloan\t\t100.00\n\
+                    2026-12-20\tCar loan\tloan\t300.00\t\n\
+                    2027-01-10\tCar loan 1/3\tloan\t\t100.00\n\
+                    \n\
+                    2027-03-10\tCar loan 3/3\tloan\t\t100,00\n";
+
+#[test]
+fn import_spreads_entries_over_months() {
+    let data = Data::with_accounts();
+    data.run(&["account", "add", "loan", "Car", "loan"])
+        .success();
+    data.run(&["credit", "bank", "50", "Salary", "--date", "2026-11-05"])
+        .success();
+    let input = write_input(&data, "input.txt", LOAN);
+
+    data.run(&["import", "loan", &input]).success().stdout(
+        "Imported 4 entries into loan (Car loan), from 2026-12 to 2027-03.\n\
+             New months: 2026-12 to 2027-03 (4 months)\n\
+             Balance of loan through all months: 0.00 → 0.00\n",
+    );
+    assert_eq!(
+        data.file("loan-2027-01.tsv"),
+        "\t\tPrevious balance\t\t300.00\t\n10\tloan\tCar loan 1/3\tloan\t\t100.00\n"
+    );
+    assert_eq!(
+        data.file("2027-03.tsv").lines().next(),
+        Some("\t\tPrevious balance\t\t150.00\t")
+    );
+    // Other accounts' ranges follow the ledger forwards.
+    assert!(data.path().join("bank-2027-03.tsv").exists());
+    assert!(!data.path().join("loan-2026-11.tsv").exists());
+    data.run(&["check"]).success();
+}
+
+#[test]
+fn import_adds_after_existing_entries_on_the_same_day() {
+    let data = Data::with_accounts();
+    data.run(&["debit", "bank", "1", "Existing", "--date", "2026-05-03"])
+        .success();
+    let input = write_input(
+        &data,
+        "input.tsv",
+        "2026-05-03\tFirst\t\t\t1.00\n2026-05-01\tEarlier\t\t\t1.00\n2026-05-03\tSecond\t\t\t1.00\n",
+    );
+    data.run(&["import", "bank", &input])
+        .success()
+        .stdout(predicate::str::contains(
+            "Imported 3 entries into bank (Main bank account), in 2026-05.\nNew months: none\n",
+        ));
+    let descriptions: Vec<String> = data
+        .file("2026-05.tsv")
+        .lines()
+        .skip(1)
+        .map(|line| line.split('\t').nth(2).unwrap().to_string())
+        .collect();
+    assert_eq!(descriptions, ["Earlier", "Existing", "First", "Second"]);
+}
+
+#[test]
+fn import_dry_run_writes_nothing() {
+    let data = Data::with_accounts();
+    data.run(&["credit", "bank", "50", "Salary", "--date", "2027-02-05"])
+        .success();
+    let input = write_input(&data, "input.tsv", LOAN);
+    let before = fs::read_dir(data.path()).unwrap().count();
+
+    data.run(&["import", "wallet", &input, "--dry-run"])
+        .success()
+        .stdout(
+            "Would import 4 entries into wallet (Cash):\n\
+             \x20 2026-12  1 entry\n\
+             \x20 2027-01  1 entry\n\
+             \x20 2027-02  1 entry\n\
+             \x20 2027-03  1 entry\n\
+             New months: 2026-12 to 2027-01, 2027-03 (3 months)\n\
+             Balance of wallet through all months: 0.00 → 0.00\n\
+             Nothing was written (--dry-run).\n",
+        );
+    assert_eq!(fs::read_dir(data.path()).unwrap().count(), before);
+    assert!(!data.path().join("2027-03.tsv").exists());
+}
+
+#[test]
+fn import_refuses_files_with_invalid_lines() {
+    let data = Data::with_accounts();
+    let input = write_input(
+        &data,
+        "input.tsv",
+        "2027-01-10\tFine\t\t\t1.00\n2027-02-30\tBad day\t\t\t1.00\n2027-03-10\tBoth\t\t1.00\t1.00\n",
+    );
+    data.run(&["import", "bank", &input])
         .code(1)
-        .stderr(predicate::str::contains("not implemented yet"));
+        .stderr(format!(
+            "{input}:2: invalid date \"2027-02-30\": expected YYYY-MM-DD\n\
+             {input}:3: an entry must have exactly one of income or expense\n\
+             fernico: 2 invalid lines in {input}; nothing was imported\n"
+        ));
+    data.run(&["import", "bank", &input, "--dry-run"]).code(1);
+    assert!(!data.path().join("2027-01.tsv").exists());
+}
+
+#[test]
+fn import_errors() {
+    let data = Data::with_accounts();
+    let input = write_input(&data, "input.tsv", LOAN);
+    data.run(&["import", "nope", &input])
+        .code(1)
+        .stderr("fernico: account nope does not exist\n");
+    assert!(!data.path().join("2027-01.tsv").exists());
+
+    let empty = write_input(&data, "empty.tsv", "\n\n");
+    data.run(&["import", "bank", &empty])
+        .code(1)
+        .stderr(format!(
+            "fernico: {empty} has no entries; nothing was imported\n"
+        ));
+
+    let missing = data.path().join("missing.tsv").display().to_string();
+    data.run(&["import", "bank", &missing])
+        .code(3)
+        .stderr(predicate::str::starts_with(format!(
+            "fernico: cannot read {missing}: "
+        )));
+
+    let binary = data.path().join("binary.tsv");
+    fs::write(&binary, b"\xff\xfe").unwrap();
+    data.run(&["import", "bank", &binary.display().to_string()])
+        .code(1)
+        .stderr(predicate::str::contains("is not valid UTF-8"));
 }

@@ -145,7 +145,7 @@ pub(crate) fn parse_month(
 ) -> ParsedMonth {
     let mut parsed = ParsedMonth::default();
     for (position, (number, line)) in numbered_lines(text).enumerate() {
-        let result = split_fields(line).and_then(|fields| {
+        let result = split_fields::<FIELDS>(line).and_then(|fields| {
             if !fields[0].is_empty() {
                 parse_entry(&fields, month).map(|entry| parsed.entries.push((number, entry)))
             } else if position > 0 {
@@ -162,22 +162,37 @@ pub(crate) fn parse_month(
 }
 
 /// Non-blank lines, with their line numbers (from 1).
-fn numbered_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+pub(crate) fn numbered_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     text.lines()
         .enumerate()
         .map(|(index, line)| (index + 1, line))
         .filter(|(_, line)| !line.trim().is_empty())
 }
 
-fn split_fields(line: &str) -> Result<[&str; FIELDS], String> {
-    let mut fields = [""; FIELDS];
+/// Splits a line into exactly `N` fields; missing trailing fields are empty.
+pub(crate) fn split_fields<const N: usize>(line: &str) -> Result<[&str; N], String> {
+    let mut fields = [""; N];
     for (index, field) in line.split('\t').enumerate() {
-        if index >= FIELDS {
-            return Err(format!("too many fields (expected {FIELDS})"));
+        if index >= N {
+            return Err(format!("too many fields (expected {N})"));
         }
         fields[index] = field;
     }
     Ok(fields)
+}
+
+/// The kind and value of an entry, from its income and expense fields: exactly one must be
+/// filled, with a value greater than zero.
+pub(crate) fn kind_and_amount(income: &str, expense: &str) -> Result<(Kind, Amount), String> {
+    let (kind, value) = match (income.is_empty(), expense.is_empty()) {
+        (false, true) => (Kind::Income, income),
+        (true, false) => (Kind::Expense, expense),
+        _ => return Err("an entry must have exactly one of income or expense".to_string()),
+    };
+    let amount = value
+        .parse::<Amount>()
+        .map_err(|e| format!("invalid value {value:?}: {e}"))?;
+    Ok((kind, amount))
 }
 
 fn parse_previous(fields: &[&str; FIELDS]) -> Result<Cents, String> {
@@ -206,14 +221,7 @@ fn parse_entry(fields: &[&str; FIELDS], month: YearMonth) -> Result<Entry, Strin
     let account = Shortcut::new(fields[1]).map_err(|e| e.to_string())?;
     let description = Description::new(fields[2]).map_err(|e| e.to_string())?;
     let tags = Tags::parse(fields[3]).map_err(|e| e.to_string())?;
-    let (kind, value) = match (fields[4].is_empty(), fields[5].is_empty()) {
-        (false, true) => (Kind::Income, fields[4]),
-        (true, false) => (Kind::Expense, fields[5]),
-        _ => return Err("an entry must have exactly one of income or expense".to_string()),
-    };
-    let amount = value
-        .parse::<Amount>()
-        .map_err(|e| format!("invalid value {value:?}: {e}"))?;
+    let (kind, amount) = kind_and_amount(fields[4], fields[5])?;
     Ok(Entry {
         date,
         account,

@@ -792,3 +792,40 @@ fn verify_reports_inconsistent_files() {
         ["2026-03.tsv: missing the Previous balance line"]
     );
 }
+
+#[test]
+fn adding_several_entries_is_all_or_nothing() {
+    let mut ledger = ledger();
+    ledger
+        .add_entry(expense("2026-05-03", "bank", "existing", "1.00"))
+        .unwrap();
+    let before = ledger.clone();
+
+    let batch = vec![
+        expense("2026-06-01", "bank", "fine", "1.00"),
+        expense("2026-07-01", "nope", "unknown account", "1.00"),
+    ];
+    assert_eq!(
+        ledger.add_entries(batch),
+        Err(LedgerError::UnknownAccount(sc("nope")))
+    );
+    assert_eq!(ledger, before);
+
+    // Same-day entries keep the batch order, after the existing ones; dates need not be sorted.
+    let batch = vec![
+        expense("2027-01-10", "wallet", "later", "1.00"),
+        expense("2026-05-03", "bank", "first", "1.00"),
+        expense("2026-05-03", "bank", "second", "1.00"),
+        expense("2026-05-01", "bank", "earlier day", "1.00"),
+    ];
+    assert_eq!(ledger.add_entries(batch), Ok(4));
+    let may: Vec<_> = ledger
+        .entries(ym("2026-05"))
+        .iter()
+        .map(|e| e.description.as_str())
+        .collect();
+    assert_eq!(may, ["earlier day", "existing", "first", "second"]);
+    assert_eq!(ledger.range(), Some((ym("2026-05"), ym("2027-01"))));
+    assert_eq!(ledger.account_start(&sc("wallet")), Some(ym("2027-01")));
+    assert_consistent(&ledger);
+}
