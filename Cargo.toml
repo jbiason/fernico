@@ -8,7 +8,7 @@ version = "0.2.0"
 edition = "2021"
 rust-version = "1.89"
 authors = ["Julio Biason <julio.biason@pm.me>"]
-license-file = "LICENSE"
+license = "AGPL-3.0-or-later"
 repository = "https://codeberg.org/jbiason/Fernico"
 
 [workspace.dependencies]

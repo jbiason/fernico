@@ -354,4 +354,5 @@ cargo build --release
 
 ## License
 
-[GNU Affero General Public License v3](LICENSE).
+[GNU Affero General Public License](LICENSE), version 3 or (at your option) any
+later version.
