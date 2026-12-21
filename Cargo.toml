@@ -4,9 +4,12 @@ default-members = ["cli"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+rust-version = "1.89"
 authors = ["Julio Biason <julio.biason@pm.me>"]
+license-file = "LICENSE"
+repository = "https://codeberg.org/jbiason/Fernico"
 
 [workspace.dependencies]
 tracing = "0.1.41"
@@ -14,3 +17,4 @@ tracing = "0.1.41"
 [profile.release]
 lto = true
 codegen-units = 1
+strip = true

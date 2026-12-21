@@ -1,13 +1,20 @@
 [package]
 name = "fernico"
+description = "A personal finance manager for the terminal that keeps its data in plain TSV files"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
+license-file.workspace = true
+repository.workspace = true
+readme = "../README.md"
+keywords = ["finance", "budget", "tui", "tsv", "accounting"]
+categories = ["command-line-utilities", "finance"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-clap = { version = "4.5.32", features = ["derive", "env"] }
-fernico-core = { path = "../core" }
+clap = { version = "4.5.32", features = ["derive", "env", "wrap_help"] }
+fernico-core = { path = "../core", version = "0.2.0" }
 ratatui = "0.30.2"
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }

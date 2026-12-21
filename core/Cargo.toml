@@ -1,8 +1,12 @@
 [package]
 name = "fernico-core"
+description = "The data files and ledger engine of Fernico, a personal finance manager"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
+license-file.workspace = true
+repository.workspace = true
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
