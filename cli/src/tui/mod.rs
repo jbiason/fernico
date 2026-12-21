@@ -1,10 +1,12 @@
-//! The terminal interface (PRD §8). Read-only for now: changes come in milestone M5.
+//! The terminal interface (PRD §8).
 
 mod app;
+mod forms;
 mod theme;
 mod view;
 
 use std::io::{self, IsTerminal};
+use std::time::Duration;
 
 use chrono::Local;
 use fernico_core::DataDir;
@@ -14,7 +16,7 @@ use ratatui::{
 };
 
 use crate::commands::Failure;
-use app::{load, Action, App};
+use app::{load, perform, Action, App};
 use theme::Theme;
 
 /// Runs the TUI until the user quits. The terminal is restored on exit, on errors and on panics.
@@ -24,6 +26,9 @@ pub fn run(data: &DataDir) -> Result<(), Failure> {
             "the TUI needs a terminal; see `fernico --help` for the commands".into(),
         ));
     }
+    // Waiting the CLI's 5 seconds for the lock would freeze the screen; the form stays open, so
+    // trying again is one key away.
+    let data = &data.clone().with_lock_timeout(Duration::from_secs(1));
     let mut app = App::new(load(data), Local::now().date_naive(), Theme::from_env());
     let mut terminal =
         ratatui::try_init().map_err(|e| Failure::Io(format!("cannot start the TUI: {e}")))?;
@@ -48,6 +53,14 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, data: &DataDir) -> 
                 app.reload(load(data));
             }
             Action::Quit => return Ok(()),
+            Action::Write(change) => {
+                tracing::info!(?change, "writing");
+                let result = perform(data, &change);
+                if let Err(error) = &result {
+                    tracing::warn!(%error, "nothing was written");
+                }
+                app.after_write(result, load(data));
+            }
         }
     }
 }

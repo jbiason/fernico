@@ -2,12 +2,16 @@
 //! so it can be tested directly.
 
 use chrono::NaiveDate;
-use fernico_core::{verify, DataDir, Entry, EntryId, Ledger, Scope, StoreError, YearMonth};
+use fernico_core::{
+    verify, DataDir, Entry, EntryId, Kind, Ledger, LedgerError, Scope, Shortcut, StoreError,
+    YearMonth,
+};
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     widgets::TableState,
 };
 
+use super::forms::{Answer, Change, Confirm, Form, Outcome, Purpose};
 use super::theme::Theme;
 
 /// The data as loaded from disk.
@@ -27,12 +31,54 @@ pub fn load(data: &DataDir) -> Result<Loaded, String> {
     Ok(Loaded { ledger, stale })
 }
 
+/// Applies a change to the data directory, under its lock. Returns the entries it added or
+/// moved, so the view can select them.
+pub fn perform(data: &DataDir, change: &Change) -> Result<Vec<EntryId>, StoreError> {
+    let (ids, _) = data.update(|ledger| {
+        Ok(match change.clone() {
+            Change::Add(entry) => vec![ledger.add_entry(entry)?],
+            Change::Edit { id, expected, new } => vec![ledger.edit_entry(id, &expected, new)?],
+            Change::Delete { id, expected } => {
+                ledger.delete_entry(id, &expected)?;
+                Vec::new()
+            }
+            Change::Transfer {
+                date,
+                from,
+                to,
+                amount,
+            } => {
+                let (out, inc) = ledger.transfer(date, &from, &to, amount)?;
+                vec![out, inc]
+            }
+            Change::AddAccount(account) => {
+                ledger.add_account(account)?;
+                Vec::new()
+            }
+            Change::EditAccount {
+                shortcut,
+                description,
+            } => {
+                ledger.edit_account(&shortcut, &description)?;
+                Vec::new()
+            }
+            Change::RemoveAccount(shortcut) => {
+                ledger.remove_account(&shortcut)?;
+                Vec::new()
+            }
+        })
+    })?;
+    Ok(ids)
+}
+
 /// What the event loop should do after a key.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Continue,
     Reload,
     Quit,
+    /// Apply this change, then call [`App::after_write`].
+    Write(Change),
 }
 
 pub enum Screen {
@@ -52,19 +98,25 @@ pub struct View {
 impl View {
     /// The entries of the month in the current scope, with where they are in the month file.
     pub fn rows(&self) -> Vec<(EntryId, &Entry)> {
+        self.rows_of(self.month)
+    }
+
+    fn rows_of(&self, month: YearMonth) -> Vec<(EntryId, &Entry)> {
         self.ledger
-            .entries(self.month)
+            .entries(month)
             .iter()
             .enumerate()
             .filter(|(_, entry)| self.scope.includes(entry))
-            .map(|(index, entry)| {
-                let id = EntryId {
-                    month: self.month,
-                    index,
-                };
-                (id, entry)
-            })
+            .map(|(index, entry)| (EntryId { month, index }, entry))
             .collect()
+    }
+
+    /// The account a new entry or transfer starts with: the one being shown, if any.
+    fn shown_account(&self) -> Option<&Shortcut> {
+        match &self.scope {
+            Scope::Account(shortcut) => Some(shortcut),
+            Scope::General => None,
+        }
     }
 
     /// Scopes in picker order: General, then the accounts.
@@ -100,11 +152,15 @@ impl View {
     }
 }
 
+// There is at most one pop-up at a time, so the size of the largest variant does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Popup {
     /// The scope picker, with the highlighted item.
     Scope(usize),
     Help,
+    Form(Form),
+    Confirm(Confirm),
 }
 
 pub struct App {
@@ -117,6 +173,10 @@ pub struct App {
     pub page: usize,
     /// A one-off message, cleared by the next key.
     pub notice: Option<String>,
+    /// The Accounts screen, with its selected row, when it is open.
+    pub accounts: Option<usize>,
+    /// The account of the last entry added, the default for the next one.
+    last_account: Option<Shortcut>,
     today: NaiveDate,
 }
 
@@ -129,6 +189,8 @@ impl App {
             table: TableState::default(),
             page: 1,
             notice: None,
+            accounts: None,
+            last_account: None,
             today,
         };
         app.reload(loaded);
@@ -164,6 +226,7 @@ impl App {
             .unwrap_or_else(|| self.start_month(&ledger));
 
         let selected = self.table.selected();
+        let account_count = ledger.accounts().len();
         self.screen = Screen::Ledger(View {
             ledger,
             stale,
@@ -171,6 +234,98 @@ impl App {
             month,
         });
         self.select(selected.or(Some(0)));
+        if let Some(row) = &mut self.accounts {
+            *row = (*row).min(account_count.saturating_sub(1));
+        }
+    }
+
+    /// After a change was applied (or refused): reload, close the pop-up and select what changed,
+    /// or explain why nothing was saved.
+    pub fn after_write(
+        &mut self,
+        result: Result<Vec<EntryId>, StoreError>,
+        loaded: Result<Loaded, String>,
+    ) {
+        let error = match result {
+            Ok(ids) => {
+                let purpose = match self.popup.take() {
+                    Some(Popup::Form(form)) => {
+                        if matches!(form.purpose, Purpose::NewEntry | Purpose::Transfer) {
+                            self.last_account = form.chosen_account().cloned();
+                        }
+                        Some(form.purpose)
+                    }
+                    _ => None,
+                };
+                self.reload(loaded);
+                self.focus_entry(&ids);
+                if purpose == Some(Purpose::NewAccount) {
+                    let count = self.view().map_or(0, |view| view.ledger.accounts().len());
+                    self.accounts = Some(count.saturating_sub(1));
+                }
+                return;
+            }
+            Err(error) => error,
+        };
+
+        match error {
+            StoreError::Locked(_) => {
+                self.notice =
+                    Some("Another fernico is writing to the data files; try again.".into());
+            }
+            // The forms check everything else before writing; what is left is about the first
+            // field (a shortcut that exists, a date out of range).
+            StoreError::Ledger(LedgerError::AccountExists(_) | LedgerError::Invalid(_))
+            | StoreError::Ledger(LedgerError::SameAccount) => self.form_error(0, &error),
+            StoreError::Ledger(
+                LedgerError::EntryChanged
+                | LedgerError::EntryNotFound
+                | LedgerError::UnknownAccount(_),
+            ) => {
+                self.popup = None;
+                self.reload(loaded);
+                self.notice =
+                    Some("The data changed on disk and was reloaded; nothing was saved.".into());
+            }
+            StoreError::Invalid(_) | StoreError::Io { .. } => {
+                let message = error.to_string();
+                self.popup = None;
+                self.reload(loaded);
+                self.notice = Some(message.lines().next().unwrap_or_default().to_string());
+            }
+        }
+    }
+
+    fn form_error(&mut self, field: usize, error: &StoreError) {
+        match &mut self.popup {
+            Some(Popup::Form(form)) => form.fail(field, error.to_string()),
+            _ => self.notice = Some(error.to_string()),
+        }
+    }
+
+    /// Moves to the month of a saved entry and selects it (PRD §8.5). Of a transfer's two
+    /// entries, the one in the current scope wins.
+    fn focus_entry(&mut self, ids: &[EntryId]) {
+        let Screen::Ledger(view) = &mut self.screen else {
+            return;
+        };
+        let visible = |id: &EntryId| view.rows_of(id.month).iter().any(|(row, _)| row == id);
+        let Some(target) = ids.iter().find(|id| visible(id)).or(ids.first()).copied() else {
+            return;
+        };
+        view.month = target.month;
+        let row = view.rows().iter().position(|(row, _)| *row == target);
+        self.select(row.or(Some(0)));
+    }
+
+    /// The date a new entry starts with: today in the current month, otherwise the first day of
+    /// the month being shown.
+    fn default_date(&self, month: YearMonth) -> NaiveDate {
+        if month == YearMonth::of(self.today) {
+            self.today
+        } else {
+            month.first_day()
+        }
     }
 
     /// The current month if it has a file, otherwise the latest month (PRD §8.1).
@@ -228,26 +383,32 @@ impl App {
             return Action::Quit;
         }
 
-        match self.popup.clone() {
-            Some(Popup::Help) => {
-                self.popup = None;
-                return Action::Continue;
-            }
+        match self.popup.take() {
+            Some(Popup::Help) => return Action::Continue,
             Some(Popup::Scope(highlighted)) => {
+                self.popup = Some(Popup::Scope(highlighted));
                 self.scope_picker(key, highlighted);
                 return Action::Continue;
             }
+            Some(Popup::Form(form)) => return self.form_key(form, key),
+            Some(Popup::Confirm(confirm)) => return self.confirm_key(confirm, key),
             None => {}
         }
 
-        let Screen::Ledger(view) = &self.screen else {
+        if !matches!(self.screen, Screen::Ledger(_)) {
             return match key.code {
                 KeyCode::Char('r') => Action::Reload,
                 KeyCode::Char('q') | KeyCode::Esc => Action::Quit,
                 _ => Action::Continue,
             };
-        };
+        }
+        if let Some(row) = self.accounts {
+            return self.accounts_key(key, row);
+        }
 
+        let Screen::Ledger(view) = &self.screen else {
+            unreachable!("checked above")
+        };
         let page = self.page.max(1) as isize;
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => return Action::Quit,
@@ -275,11 +436,141 @@ impl App {
                 self.popup = Some(Popup::Scope(current));
             }
             KeyCode::Char('?') => self.popup = Some(Popup::Help),
-            KeyCode::Char('n' | 'e' | 'd' | 't' | 'a') | KeyCode::Enter => {
-                self.notice = Some(
-                    "Changing data from the TUI is not available yet; use the fernico commands."
-                        .into(),
-                );
+            KeyCode::Char('n') => {
+                let accounts = view.ledger.accounts();
+                if accounts.is_empty() {
+                    self.notice = Some("There are no accounts yet: press a to add one.".into());
+                } else {
+                    let account = view.shown_account().or(self.last_account.as_ref());
+                    let form = Form::new_entry(self.default_date(view.month), accounts, account);
+                    self.popup = Some(Popup::Form(form));
+                }
+            }
+            KeyCode::Char('t') => {
+                let accounts = view.ledger.accounts();
+                if accounts.len() < 2 {
+                    self.notice = Some("A transfer needs two accounts: press a to add one.".into());
+                } else {
+                    let from = view.shown_account().or(self.last_account.as_ref());
+                    let form = Form::transfer(self.default_date(view.month), accounts, from);
+                    self.popup = Some(Popup::Form(form));
+                }
+            }
+            KeyCode::Char('e') | KeyCode::Enter => {
+                if let Some((id, entry)) = self.selected_entry() {
+                    let form = Form::edit_entry(id, entry, view.ledger.accounts());
+                    self.popup = Some(Popup::Form(form));
+                }
+            }
+            KeyCode::Char('d') => {
+                if let Some((id, entry)) = self.selected_entry() {
+                    let confirm = delete_confirm(id, entry.clone());
+                    self.popup = Some(Popup::Confirm(confirm));
+                }
+            }
+            KeyCode::Char('a') => self.accounts = Some(0),
+            _ => {}
+        }
+        Action::Continue
+    }
+
+    fn selected_entry(&self) -> Option<(EntryId, &Entry)> {
+        let rows = self.view()?.rows();
+        rows.get(self.table.selected()?).copied()
+    }
+
+    fn form_key(&mut self, mut form: Form, key: KeyEvent) -> Action {
+        match form.handle(key) {
+            Outcome::Stay => {}
+            Outcome::Cancel => return Action::Continue,
+            Outcome::Submit => {
+                let change = form.change();
+                self.popup = Some(Popup::Form(form));
+                return change.map_or(Action::Continue, Action::Write);
+            }
+            Outcome::Delete => {
+                if let Purpose::EditEntry { id, original } = &form.purpose {
+                    let mut confirm = delete_confirm(*id, original.clone());
+                    confirm.back = Some(form);
+                    self.popup = Some(Popup::Confirm(confirm));
+                    return Action::Continue;
+                }
+            }
+        }
+        self.popup = Some(Popup::Form(form));
+        Action::Continue
+    }
+
+    fn confirm_key(&mut self, mut confirm: Confirm, key: KeyEvent) -> Action {
+        match confirm.handle(key) {
+            Answer::Waiting => {
+                self.popup = Some(Popup::Confirm(confirm));
+                Action::Continue
+            }
+            Answer::No => {
+                self.popup = confirm.back.map(Popup::Form);
+                Action::Continue
+            }
+            Answer::Yes => {
+                let change = confirm.change.clone();
+                self.popup = Some(Popup::Confirm(confirm));
+                Action::Write(change)
+            }
+        }
+    }
+
+    /// The Accounts screen (PRD §8.7).
+    fn accounts_key(&mut self, key: KeyEvent, row: usize) -> Action {
+        let Some(view) = self.view() else {
+            return Action::Continue;
+        };
+        let accounts = view.ledger.accounts();
+        let last = accounts.len().saturating_sub(1);
+        let selected = accounts.get(row);
+        match key.code {
+            KeyCode::Esc => self.accounts = None,
+            KeyCode::Char('q') => return Action::Quit,
+            KeyCode::Char('r') => return Action::Reload,
+            KeyCode::Char('?') => self.popup = Some(Popup::Help),
+            KeyCode::Up => self.accounts = Some(row.saturating_sub(1)),
+            KeyCode::Down => self.accounts = Some((row + 1).min(last)),
+            KeyCode::Home => self.accounts = Some(0),
+            KeyCode::End => self.accounts = Some(last),
+            KeyCode::Char('n') => self.popup = Some(Popup::Form(Form::new_account())),
+            KeyCode::Char('e') | KeyCode::Enter => {
+                if let Some(account) = selected {
+                    self.popup = Some(Popup::Form(Form::edit_account(account)));
+                }
+            }
+            KeyCode::Char('d') => {
+                if let Some(account) = selected {
+                    let usage = view
+                        .ledger
+                        .account_usage(account.shortcut())
+                        .expect("the account exists");
+                    let name = format!("\"{}\" ({})", account.description(), account.shortcut());
+                    let change = Change::RemoveAccount(account.shortcut().clone());
+                    let confirm = if usage.entries == 0 {
+                        Confirm::new("Remove account", format!("Remove {name}?"), change)
+                    } else {
+                        let mut confirm = Confirm::new(
+                            "Remove account",
+                            format!(
+                                "Remove {name} and its {} in {}?",
+                                plural(usage.entries, "entry", "entries"),
+                                plural(usage.months, "month", "months"),
+                            ),
+                            change,
+                        );
+                        confirm.warning =
+                            Some("All of them will be deleted. This cannot be undone.".into());
+                        confirm.note = Some(
+                            "Transfers to or from other accounts keep their other half.".into(),
+                        );
+                        confirm
+                    };
+                    self.popup = Some(Popup::Confirm(confirm));
+                }
             }
             _ => {}
         }
@@ -297,6 +588,8 @@ impl App {
             KeyCode::Down => {
                 self.popup = Some(Popup::Scope((highlighted + 1).min(scopes.len() - 1)))
             }
+            KeyCode::Home => self.popup = Some(Popup::Scope(0)),
+            KeyCode::End => self.popup = Some(Popup::Scope(scopes.len() - 1)),
             KeyCode::Enter => {
                 view.scope = scopes[highlighted].clone();
                 self.popup = None;
@@ -309,9 +602,35 @@ impl App {
     }
 }
 
+fn delete_confirm(id: EntryId, entry: Entry) -> Confirm {
+    let kind = match entry.kind {
+        Kind::Income => "income",
+        Kind::Expense => "expense",
+    };
+    let question = format!(
+        "Delete \"{}\", {} {kind} on {}?",
+        entry.description, entry.amount, entry.date
+    );
+    let mut confirm = Confirm::new(
+        "Delete entry",
+        question,
+        Change::Delete {
+            id,
+            expected: entry,
+        },
+    );
+    confirm.warning = Some("This cannot be undone.".into());
+    confirm
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::tui::forms::Input;
     use fernico_core::{Account, Amount, Description, Kind, Shortcut, Tags};
     use ratatui::crossterm::event::KeyEventKind;
 
@@ -480,6 +799,14 @@ pub mod tests {
         assert!(app.view().unwrap().rows().is_empty());
         assert_eq!(app.table.selected(), None);
 
+        // Home and End jump to the ends of the list.
+        app.handle(key(KeyCode::Char('c')));
+        app.handle(key(KeyCode::Home));
+        assert_eq!(app.popup, Some(Popup::Scope(0)));
+        app.handle(key(KeyCode::End));
+        assert_eq!(app.popup, Some(Popup::Scope(2)));
+        app.handle(key(KeyCode::Esc));
+
         // Esc closes the picker without changing anything.
         app.handle(key(KeyCode::Char('c')));
         assert_eq!(app.popup, Some(Popup::Scope(2)));
@@ -489,10 +816,14 @@ pub mod tests {
     }
 
     #[test]
-    fn keys_for_later_milestones_show_a_notice() {
-        let mut app = app_with(example(), "2026-05-10");
+    fn notices_last_one_key() {
+        let mut app = app_with(Ledger::new(), "2026-05-10");
         assert_eq!(app.handle(key(KeyCode::Char('n'))), Action::Continue);
-        assert!(app.notice.is_some());
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("There are no accounts yet: press a to add one.")
+        );
+        assert_eq!(app.popup, None);
         app.handle(key(KeyCode::Down));
         assert!(app.notice.is_none());
     }
@@ -539,5 +870,444 @@ pub mod tests {
         assert_eq!(app.handle(key(KeyCode::Char('r'))), Action::Reload);
         assert_eq!(app.handle(key(KeyCode::Left)), Action::Continue);
         assert_eq!(app.handle(key(KeyCode::Char('q'))), Action::Quit);
+    }
+
+    /// The app over a real data directory: writes go through [`perform`] and
+    /// [`App::after_write`], as in the event loop.
+    struct Session {
+        _dir: tempfile::TempDir,
+        data: DataDir,
+        app: App,
+    }
+
+    impl Session {
+        fn new(ledger: Ledger, today: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let data =
+                DataDir::new(dir.path()).with_lock_timeout(std::time::Duration::from_millis(50));
+            data.update(|current| {
+                *current = ledger;
+                Ok(())
+            })
+            .unwrap();
+            let app = App::new(load(&data), date(today), Theme::new(true));
+            Self {
+                _dir: dir,
+                data,
+                app,
+            }
+        }
+
+        fn press(&mut self, code: KeyCode) -> Action {
+            let action = self.app.handle(key(code));
+            if let Action::Write(change) = &action {
+                let result = perform(&self.data, change);
+                self.app.after_write(result, load(&self.data));
+            }
+            action
+        }
+
+        fn type_text(&mut self, text: &str) {
+            for c in text.chars() {
+                self.press(KeyCode::Char(c));
+            }
+        }
+
+        fn tab(&mut self, times: usize) {
+            for _ in 0..times {
+                self.press(KeyCode::Tab);
+            }
+        }
+
+        fn disk(&self) -> Ledger {
+            self.data.load().unwrap()
+        }
+
+        fn file(&self, name: &str) -> String {
+            std::fs::read_to_string(self.data.path().join(name)).unwrap()
+        }
+
+        fn selected(&self) -> Option<Entry> {
+            self.app.selected_entry().map(|(_, entry)| entry.clone())
+        }
+
+        fn form(&self) -> &Form {
+            match &self.app.popup {
+                Some(Popup::Form(form)) => form,
+                other => panic!("no form open: {other:?}"),
+            }
+        }
+
+        fn confirm(&self) -> &Confirm {
+            match &self.app.popup {
+                Some(Popup::Confirm(confirm)) => confirm,
+                other => panic!("no confirmation open: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn adding_an_entry_writes_it_and_selects_it() {
+        let mut session = Session::new(example(), "2026-05-10");
+        session.press(KeyCode::Char('n'));
+        session.tab(1);
+        session.press(KeyCode::Down);
+        session.tab(1);
+        session.type_text("Coffee");
+        session.tab(1);
+        session.type_text("Food, out");
+        session.tab(1);
+        session.type_text("3,5");
+        session.tab(2);
+        assert!(matches!(
+            session.press(KeyCode::Enter),
+            Action::Write(Change::Add(_))
+        ));
+
+        assert_eq!(session.app.popup, None);
+        assert!(session
+            .file("2026-05.tsv")
+            .ends_with("03\twallet\tLunch\t\t\t25.50\n10\twallet\tCoffee\tFood,out\t\t3.50\n"));
+        assert!(session.file("wallet-2026-05.tsv").contains("Coffee"));
+        assert_eq!(session.selected().unwrap().description.as_str(), "Coffee");
+        assert_eq!(session.app.table.selected(), Some(4));
+
+        // The next entry starts with the same account.
+        session.press(KeyCode::Char('n'));
+        assert_eq!(session.form().chosen_account(), Some(&sc("wallet")));
+    }
+
+    #[test]
+    fn a_new_entry_can_start_a_new_month() {
+        let mut session = Session::new(example(), "2026-05-10");
+        session.press(KeyCode::Char('n'));
+        session.press(KeyCode::Left);
+        session.press(KeyCode::Left);
+        session.type_text("20260715");
+        session.tab(2);
+        session.type_text("Rent");
+        session.tab(2);
+        session.type_text("800");
+        session.tab(2);
+        session.press(KeyCode::Enter);
+
+        assert_eq!(session.app.view().unwrap().month, ym("2026-07"));
+        assert_eq!(session.selected().unwrap().description.as_str(), "Rent");
+        // The month in between is created too (I1).
+        assert_eq!(
+            session.file("2026-06.tsv"),
+            "\t\tPrevious balance\t\t4474.50\t\n"
+        );
+        assert_eq!(
+            session
+                .disk()
+                .closing_balance(&Scope::General, ym("2026-07")),
+            "3674.50".parse().unwrap()
+        );
+    }
+
+    #[test]
+    fn new_entries_start_from_what_is_shown() {
+        let mut session = Session::new(example(), "2026-05-10");
+        session.press(KeyCode::Char('c'));
+        session.press(KeyCode::Down);
+        session.press(KeyCode::Down);
+        session.press(KeyCode::Enter);
+        session.press(KeyCode::Left);
+        session.press(KeyCode::Char('n'));
+        let form = session.form();
+        assert_eq!(form.chosen_account(), Some(&sc("wallet")));
+        let Input::Date(field) = &form.fields[0].input else {
+            panic!()
+        };
+        assert_eq!(field.date(), Some(date("2026-04-01")));
+    }
+
+    #[test]
+    fn editing_an_entry() {
+        let mut session = Session::new(example(), "2026-05-10");
+        session.press(KeyCode::End);
+        session.press(KeyCode::Enter);
+        assert_eq!(session.form().title, "Edit entry");
+        session.tab(4);
+        session.press(KeyCode::End);
+        for _ in 0..5 {
+            session.press(KeyCode::Backspace);
+        }
+        session.type_text("30");
+        session.tab(2);
+        assert!(matches!(
+            session.press(KeyCode::Enter),
+            Action::Write(Change::Edit { .. })
+        ));
+        assert_eq!(session.app.popup, None);
+        let lunch = session.selected().unwrap();
+        assert_eq!(lunch.description.as_str(), "Lunch");
+        assert_eq!(lunch.amount, "30".parse().unwrap());
+        assert!(session
+            .file("wallet-2026-05.tsv")
+            .contains("Lunch\t\t\t30.00"));
+
+        // Moving it to another month follows it there.
+        session.press(KeyCode::Char('e'));
+        session.press(KeyCode::Left);
+        session.press(KeyCode::Down);
+        session.tab(6);
+        session.press(KeyCode::Enter);
+        assert_eq!(session.app.view().unwrap().month, ym("2026-04"));
+        assert_eq!(session.selected().unwrap().description.as_str(), "Lunch");
+        assert!(session.file("2026-04.tsv").contains("03\twallet\tLunch"));
+        assert!(!session.file("2026-05.tsv").contains("Lunch"));
+    }
+
+    #[test]
+    fn deleting_an_entry_asks_first() {
+        let mut session = Session::new(example(), "2026-05-10");
+        session.press(KeyCode::End);
+        session.press(KeyCode::Char('d'));
+        assert_eq!(
+            session.confirm().question,
+            "Delete \"Lunch\", 25.50 expense on 2026-05-03?"
+        );
+        // No is the default.
+        assert_eq!(session.press(KeyCode::Enter), Action::Continue);
+        assert_eq!(session.app.popup, None);
+        assert_eq!(session.disk().entries(ym("2026-05")).len(), 4);
+
+        session.press(KeyCode::Char('d'));
+        assert!(matches!(
+            session.press(KeyCode::Char('y')),
+            Action::Write(Change::Delete { .. })
+        ));
+        assert_eq!(session.app.popup, None);
+        assert_eq!(session.disk().entries(ym("2026-05")).len(), 3);
+        assert!(!session.file("wallet-2026-05.tsv").contains("Lunch"));
+        // The selection moves up to the last row left.
+        assert_eq!(session.app.table.selected(), Some(2));
+    }
+
+    #[test]
+    fn deleting_from_the_edit_panel() {
+        let mut session = Session::new(example(), "2026-05-10");
+        session.press(KeyCode::Enter);
+        session.tab(7);
+        session.press(KeyCode::Enter);
+        assert_eq!(session.confirm().title, "Delete entry");
+        // No goes back to the form.
+        session.press(KeyCode::Char('n'));
+        assert_eq!(session.form().title, "Edit entry");
+        session.press(KeyCode::Enter);
+        session.press(KeyCode::Left);
+        session.press(KeyCode::Enter);
+        assert_eq!(session.app.popup, None);
+        let left: Vec<String> = session
+            .disk()
+            .entries(ym("2026-05"))
+            .iter()
+            .map(|e| e.description.to_string())
+            .collect();
+        assert_eq!(
+            left,
+            [
+                "Transfer to Cash",
+                "Transfer from Main bank account",
+                "Lunch"
+            ]
+        );
+    }
+
+    #[test]
+    fn transferring_between_accounts() {
+        let mut session = Session::new(example(), "2026-05-10");
+        session.press(KeyCode::Char('c'));
+        session.press(KeyCode::Down);
+        session.press(KeyCode::Down);
+        session.press(KeyCode::Enter);
+        session.press(KeyCode::Char('t'));
+        session.tab(3);
+        session.type_text("20");
+        session.tab(1);
+        assert!(matches!(
+            session.press(KeyCode::Enter),
+            Action::Write(Change::Transfer { .. })
+        ));
+
+        let disk = session.disk();
+        let added: Vec<(String, String)> = disk.entries(ym("2026-05"))[4..]
+            .iter()
+            .map(|e| (e.account.to_string(), e.description.to_string()))
+            .collect();
+        assert_eq!(
+            added,
+            [
+                ("wallet".into(), "Transfer to Main bank account".into()),
+                ("bank".into(), "Transfer from Cash".into()),
+            ]
+        );
+        // In the wallet view, the wallet's half is selected.
+        assert_eq!(
+            session.selected().unwrap().description.as_str(),
+            "Transfer to Main bank account"
+        );
+        assert_eq!(
+            disk.total_balance(&Scope::Account(sc("wallet"))),
+            "54.50".parse().unwrap()
+        );
+    }
+
+    #[test]
+    fn forms_need_accounts() {
+        let mut ledger = Ledger::new();
+        ledger
+            .add_account(Account::new(sc("bank"), "Main bank account").unwrap())
+            .unwrap();
+        let mut session = Session::new(ledger, "2026-05-10");
+        session.press(KeyCode::Char('t'));
+        assert_eq!(session.app.popup, None);
+        assert_eq!(
+            session.app.notice.as_deref(),
+            Some("A transfer needs two accounts: press a to add one.")
+        );
+        // With nothing selected, e and d do nothing.
+        session.press(KeyCode::Char('e'));
+        session.press(KeyCode::Char('d'));
+        assert_eq!(session.app.popup, None);
+    }
+
+    #[test]
+    fn managing_accounts() {
+        let mut session = Session::new(example(), "2026-05-10");
+        session.press(KeyCode::Char('a'));
+        assert_eq!(session.app.accounts, Some(0));
+
+        // Add.
+        session.press(KeyCode::Char('n'));
+        session.type_text("card");
+        session.press(KeyCode::Enter);
+        session.type_text("Credit card");
+        session.press(KeyCode::Enter);
+        session.press(KeyCode::Enter);
+        assert_eq!(session.app.popup, None);
+        assert_eq!(
+            session.file("accounts.tsv"),
+            "bank\tMain bank account\nwallet\tCash\ncard\tCredit card\n"
+        );
+        assert_eq!(session.app.accounts, Some(2));
+
+        // A shortcut that exists is refused in the form.
+        session.press(KeyCode::Char('n'));
+        session.type_text("bank");
+        session.tab(1);
+        session.type_text("Another bank");
+        session.tab(1);
+        session.press(KeyCode::Enter);
+        assert_eq!(
+            session.form().error,
+            Some((0, "account bank already exists".into()))
+        );
+        assert_eq!(session.form().focused_field(), Some(0));
+        session.press(KeyCode::Esc);
+        assert_eq!(session.app.popup, None);
+
+        // Edit.
+        session.press(KeyCode::Char('e'));
+        session.type_text(" (Visa)");
+        session.tab(1);
+        session.press(KeyCode::Enter);
+        assert!(session
+            .file("accounts.tsv")
+            .contains("card\tCredit card (Visa)\n"));
+
+        // Remove an account without entries: a plain question.
+        session.press(KeyCode::Char('d'));
+        let confirm = session.confirm();
+        assert_eq!(confirm.question, "Remove \"Credit card (Visa)\" (card)?");
+        assert_eq!(confirm.warning, None);
+        session.press(KeyCode::Char('y'));
+        assert!(!session.file("accounts.tsv").contains("card"));
+        assert_eq!(session.app.accounts, Some(1));
+
+        // Remove one with entries: its entries go, the other half of transfers stays.
+        session.press(KeyCode::Char('d'));
+        assert!(session.confirm().warning.is_some());
+        session.press(KeyCode::Left);
+        session.press(KeyCode::Enter);
+        let disk = session.disk();
+        assert_eq!(disk.accounts().len(), 1);
+        assert!(!session.data.path().join("wallet-2026-05.tsv").exists());
+        let left: Vec<String> = disk
+            .entries(ym("2026-05"))
+            .iter()
+            .map(|e| e.description.to_string())
+            .collect();
+        assert_eq!(left, ["Salary", "Transfer to Cash"]);
+        assert_eq!(session.app.accounts, Some(0));
+
+        // Back to the main screen; the removed account's view is gone.
+        session.press(KeyCode::Esc);
+        assert_eq!(session.app.accounts, None);
+        assert_eq!(session.app.view().unwrap().rows().len(), 2);
+    }
+
+    #[test]
+    fn changes_on_disk_are_not_overwritten() {
+        let mut session = Session::new(example(), "2026-05-10");
+        session.press(KeyCode::End);
+        session.press(KeyCode::Enter);
+        session.tab(2);
+        session.type_text(" with friends");
+
+        // Meanwhile, the CLI changes the same entry.
+        let other = DataDir::new(session.data.path());
+        other
+            .update(|ledger| {
+                let id = EntryId {
+                    month: ym("2026-05"),
+                    index: 3,
+                };
+                let lunch = ledger.entry(id).unwrap().clone();
+                let mut changed = lunch.clone();
+                changed.amount = "27.00".parse().unwrap();
+                ledger.edit_entry(id, &lunch, changed)
+            })
+            .unwrap();
+
+        session.tab(4);
+        session.press(KeyCode::Enter);
+        assert_eq!(session.app.popup, None);
+        assert_eq!(
+            session.app.notice.as_deref(),
+            Some("The data changed on disk and was reloaded; nothing was saved.")
+        );
+        let lunch = session.disk().entries(ym("2026-05"))[3].clone();
+        assert_eq!(lunch.description.as_str(), "Lunch");
+        assert_eq!(lunch.amount, "27.00".parse().unwrap());
+        // The screen shows what is on disk now.
+        assert_eq!(session.selected().unwrap().amount, "27.00".parse().unwrap());
+    }
+
+    #[test]
+    fn a_held_lock_keeps_the_form_open() {
+        let mut session = Session::new(example(), "2026-05-10");
+        session.press(KeyCode::Char('n'));
+        session.tab(2);
+        session.type_text("Coffee");
+        session.tab(2);
+        session.type_text("3");
+        session.tab(2);
+
+        let lock = DataDir::new(session.data.path()).lock().unwrap();
+        session.press(KeyCode::Enter);
+        assert_eq!(
+            session.app.notice.as_deref(),
+            Some("Another fernico is writing to the data files; try again.")
+        );
+        assert_eq!(session.form().title, "New entry");
+        assert_eq!(session.disk().entries(ym("2026-05")).len(), 4);
+
+        drop(lock);
+        session.press(KeyCode::Enter);
+        assert_eq!(session.app.popup, None);
+        assert_eq!(session.disk().entries(ym("2026-05")).len(), 5);
     }
 }

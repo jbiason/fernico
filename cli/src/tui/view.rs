@@ -1,8 +1,8 @@
-//! Drawing the TUI (PRD §8.2, §8.3, §8.8): borderless, one accent colour, dimmed secondary text.
+//! Drawing the TUI (PRD §8.2–§8.8): borderless, one accent colour, dimmed secondary text.
 
 use fernico_core::{Cents, Entry, Kind, Scope, YearMonth};
 use ratatui::{
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     text::{Line, Span},
     widgets::{
         Block, BorderType, Cell, Clear, HighlightSpacing, Paragraph, Row, Scrollbar,
@@ -12,6 +12,7 @@ use ratatui::{
 };
 
 use super::app::{App, Popup, Screen, View};
+use super::forms::{Confirm, Form, Input};
 use super::theme::Theme;
 
 pub const MIN_WIDTH: u16 = 80;
@@ -68,12 +69,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let theme = app.theme;
     match &app.screen {
         Screen::Failed(error) => draw_failure(frame, area, theme, error),
+        Screen::Ledger(_) if app.accounts.is_some() => draw_accounts(frame, area, app),
         Screen::Ledger(_) => draw_ledger(frame, area, app),
     }
 
-    match app.popup.clone() {
-        Some(Popup::Scope(highlighted)) => draw_scope_picker(frame, app, highlighted),
+    match &app.popup {
+        Some(Popup::Scope(highlighted)) => draw_scope_picker(frame, app, *highlighted),
         Some(Popup::Help) => draw_help(frame, theme),
+        Some(Popup::Form(form)) => draw_form(frame, theme, form),
+        Some(Popup::Confirm(confirm)) => draw_confirm(frame, theme, confirm),
         None => {}
     }
 }
@@ -251,27 +255,7 @@ fn draw_ledger(frame: &mut Frame, area: Rect, app: &mut App) {
         padded(title),
     );
 
-    // Notice or warning banner.
-    let banner_text = if let Some(notice) = &app.notice {
-        Some(Span::styled(notice.clone(), theme.dim()))
-    } else if view.stale > 0 {
-        Some(Span::styled(
-            format!(
-                "The derived files are out of date ({}): run `fernico rebuild`.",
-                if view.stale == 1 {
-                    "1 problem".to_string()
-                } else {
-                    format!("{} problems", view.stale)
-                }
-            ),
-            theme.warning(),
-        ))
-    } else {
-        None
-    };
-    if let Some(text) = banner_text {
-        frame.render_widget(Paragraph::new(Line::from(text)), padded(banner));
-    }
+    draw_banner(frame, padded(banner), app, view);
 
     // The entries, with their running balance.
     let previous = view.ledger.previous_balance(&view.scope, view.month);
@@ -333,7 +317,7 @@ fn draw_ledger(frame: &mut Frame, area: Rect, app: &mut App) {
             ..entries_area
         };
         frame.render_widget(
-            Paragraph::new(Span::styled("No entries.", theme.dim())),
+            Paragraph::new(Span::styled("No entries. Press n to add one.", theme.dim())),
             area,
         );
     } else {
@@ -408,10 +392,143 @@ fn draw_ledger(frame: &mut Frame, area: Rect, app: &mut App) {
             theme,
             &[
                 ("←→", "month"),
-                ("↑↓", "select"),
                 ("c", "account"),
-                ("r", "reload"),
+                ("n", "new"),
+                ("e", "edit"),
+                ("t", "transfer"),
+                ("a", "accounts"),
                 ("?", "help"),
+                ("q", "quit"),
+            ],
+        ),
+        padded(keys),
+    );
+}
+
+/// The line under the title: a notice from the last key, or a warning about stale files.
+fn draw_banner(frame: &mut Frame, area: Rect, app: &App, view: &View) {
+    let theme = app.theme;
+    let text = if let Some(notice) = &app.notice {
+        Span::styled(notice.clone(), theme.dim())
+    } else if view.stale > 0 {
+        Span::styled(
+            format!(
+                "The derived files are out of date ({}): run `fernico rebuild`.",
+                if view.stale == 1 {
+                    "1 problem".to_string()
+                } else {
+                    format!("{} problems", view.stale)
+                }
+            ),
+            theme.warning(),
+        )
+    } else {
+        return;
+    };
+    frame.render_widget(Paragraph::new(Line::from(text)), area);
+}
+
+/// The Accounts screen (PRD §8.7).
+fn draw_accounts(frame: &mut Frame, area: Rect, app: &App) {
+    let theme = app.theme;
+    let Some(view) = app.view() else { return };
+    let [title, banner, header, rule, list, _, keys] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled("Accounts", theme.bold())),
+        padded(title),
+    );
+    draw_banner(frame, padded(banner), app, view);
+
+    let accounts = view.ledger.accounts();
+    let counts: Vec<String> = accounts
+        .iter()
+        .map(|account| {
+            view.ledger
+                .account_usage(account.shortcut())
+                .map_or(0, |usage| usage.entries)
+                .to_string()
+        })
+        .collect();
+    let shortcut_width = accounts
+        .iter()
+        .map(|a| a.shortcut().as_str().len())
+        .chain(["Shortcut".len()])
+        .max()
+        .unwrap_or(0) as u16;
+    let count_width = counts
+        .iter()
+        .map(String::len)
+        .chain(["Entries".len()])
+        .max()
+        .unwrap_or(0) as u16;
+    let widths = [
+        Constraint::Length(shortcut_width),
+        Constraint::Fill(1),
+        Constraint::Length(count_width),
+    ];
+    let table = |rows: Vec<Row<'static>>| {
+        Table::new(rows, widths)
+            .column_spacing(SPACING)
+            .highlight_symbol(MARKER)
+            .highlight_spacing(HighlightSpacing::Always)
+    };
+    let header_row = Row::new([
+        Cell::from(Line::styled("Shortcut", theme.accent())),
+        Cell::from(Line::styled("Description", theme.accent())),
+        Cell::from(Line::styled("Entries", theme.accent()).right_aligned()),
+    ]);
+    frame.render_widget(table(vec![header_row]), header);
+    frame.render_widget(
+        Paragraph::new("─".repeat(padded(rule).width as usize)).style(theme.rule()),
+        padded(rule),
+    );
+
+    if accounts.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "No accounts. Press n to add one.",
+                theme.dim(),
+            )),
+            padded(list),
+        );
+    } else {
+        let rows: Vec<Row> = accounts
+            .iter()
+            .zip(counts)
+            .map(|(account, count)| {
+                Row::new([
+                    Cell::from(account.shortcut().to_string()),
+                    Cell::from(account.description().to_string()),
+                    Cell::from(Line::raw(count).right_aligned()),
+                ])
+            })
+            .collect();
+        let mut state = ratatui::widgets::TableState::default().with_selected(app.accounts);
+        frame.render_stateful_widget(
+            table(rows).row_highlight_style(theme.selected()),
+            list,
+            &mut state,
+        );
+    }
+
+    frame.render_widget(
+        key_hints(
+            theme,
+            &[
+                ("n", "new"),
+                ("e", "edit"),
+                ("d", "remove"),
+                ("esc", "back"),
                 ("q", "quit"),
             ],
         ),
@@ -504,18 +621,26 @@ fn draw_scope_picker(frame: &mut Frame, app: &App, highlighted: usize) {
 }
 
 fn draw_help(frame: &mut Frame, theme: Theme) {
-    const KEYS: [(&str, &str); 9] = [
+    const KEYS: [(&str, &str); 14] = [
         ("← →", "previous / next month"),
         ("↑ ↓", "select an entry"),
         ("PgUp PgDn", "move a page"),
         ("Home End", "first / last entry"),
         ("c", "show General or one account"),
+        ("n", "new entry"),
+        ("e Enter", "edit the selected entry"),
+        ("d", "delete the selected entry"),
+        ("t", "transfer between accounts"),
+        ("a", "accounts"),
         ("r", "reload the files from disk"),
         ("?", "show this help"),
         ("q Esc", "quit"),
-        ("", "Adding and editing entries comes in a later version."),
+        (
+            "",
+            "In forms: Tab and Shift+Tab move, Enter on a button, Esc cancels.",
+        ),
     ];
-    let inner = popup(frame, theme, "Keys", 60, KEYS.len() as u16 + 4);
+    let inner = popup(frame, theme, "Keys", 72, KEYS.len() as u16 + 4);
     let lines: Vec<Line> = KEYS
         .iter()
         .map(|(key, label)| {
@@ -535,6 +660,165 @@ fn draw_help(frame: &mut Frame, theme: Theme) {
         ..inner
     };
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// Splits text into lines of at most `width` characters, at spaces.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// The buttons of a form or confirmation: the focused one in brackets and highlighted.
+fn buttons(theme: Theme, labels: &[(&str, bool)]) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (index, (label, focused)) in labels.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw(" "));
+        }
+        if *focused {
+            spans.push(Span::styled(format!("[ {label} ]"), theme.selected()));
+        } else {
+            spans.push(Span::raw(format!("  {label}  ")));
+        }
+    }
+    spans.push(Span::raw("   "));
+    Line::from(spans).right_aligned()
+}
+
+const FORM_WIDTH: u16 = 60;
+/// Where values start in a form line: two spaces and the label column.
+const LABEL_WIDTH: usize = 2 + 13;
+
+/// The Add/Edit, Transfer and account forms (PRD §8.5–§8.7).
+fn draw_form(frame: &mut Frame, theme: Theme, form: &Form) {
+    let value_width = FORM_WIDTH as usize - 2 - LABEL_WIDTH - 2;
+    let error = form
+        .error
+        .as_ref()
+        .map(|(field, message)| (*field, wrap(message, value_width)));
+    let error_lines = error.as_ref().map_or(0, |(_, lines)| lines.len());
+    let height = form.fields.len() + error_lines + 5;
+    let inner = popup(frame, theme, form.title, FORM_WIDTH, height as u16);
+
+    let mut lines = vec![Line::default()];
+    let mut cursor = None;
+    for (index, field) in form.fields.iter().enumerate() {
+        let focused = form.focused_field() == Some(index);
+        let label_style = if focused { theme.accent() } else { theme.dim() };
+        let mut spans = vec![Span::styled(format!("  {:<13}", field.label), label_style)];
+        match &field.input {
+            Input::Date(date) => {
+                for (part, text) in date.parts().into_iter().enumerate() {
+                    if part > 0 {
+                        spans.push(Span::raw("-"));
+                    }
+                    let style = if focused && part == date.part {
+                        theme.selected()
+                    } else {
+                        Default::default()
+                    };
+                    spans.push(Span::styled(text, style));
+                }
+            }
+            Input::Choice(choice) => {
+                let (shortcut, description) = &choice.options[choice.index];
+                spans.push(Span::raw(format!("{shortcut} ▾")));
+                spans.push(Span::styled(format!("  {description}"), theme.dim()));
+            }
+            Input::Text(text) => {
+                // Scroll sideways to keep the cursor in view.
+                let start = text.cursor.saturating_sub(value_width - 1);
+                let shown: String = text.text.chars().skip(start).take(value_width).collect();
+                spans.push(Span::raw(shown));
+                if focused {
+                    // This field goes on the next line to be added.
+                    cursor = Some((lines.len(), text.cursor - start));
+                }
+            }
+            Input::Kind(kind) => {
+                let (expense, income) = match kind {
+                    Kind::Expense => ("●", "○"),
+                    Kind::Income => ("○", "●"),
+                };
+                spans.push(Span::raw(format!("{expense} Expense   {income} Income")));
+            }
+            Input::Fixed(text) => spans.push(Span::styled(text.clone(), theme.dim())),
+        }
+        lines.push(Line::from(spans));
+        if let Some((field, messages)) = &error {
+            if *field == index {
+                for message in messages {
+                    lines.push(Line::from(vec![
+                        Span::raw(" ".repeat(LABEL_WIDTH)),
+                        Span::styled(message.clone(), theme.warning()),
+                    ]));
+                }
+            }
+        }
+    }
+    lines.push(Line::default());
+    let labels: Vec<(&str, bool)> = form
+        .buttons
+        .iter()
+        .map(|button| (button.label(), form.focused_button() == Some(*button)))
+        .collect();
+    lines.push(buttons(theme, &labels));
+    frame.render_widget(Paragraph::new(lines), inner);
+
+    if let Some((line, column)) = cursor {
+        frame.set_cursor_position(Position {
+            x: inner.x + (LABEL_WIDTH + column) as u16,
+            y: inner.y + line as u16,
+        });
+    }
+}
+
+/// A yes/no question before deleting data (PRD §8.8).
+fn draw_confirm(frame: &mut Frame, theme: Theme, confirm: &Confirm) {
+    let width: u16 = 60;
+    let text_width = width as usize - 2 - 4;
+    let indent = |text: String, style| Line::from(Span::styled(format!("  {text}"), style));
+    let mut lines = vec![Line::default()];
+    lines.extend(
+        wrap(&confirm.question, text_width)
+            .into_iter()
+            .map(|line| indent(line, Default::default())),
+    );
+    if let Some(warning) = &confirm.warning {
+        lines.extend(
+            wrap(warning, text_width)
+                .into_iter()
+                .map(|line| indent(line, theme.warning())),
+        );
+    }
+    if let Some(note) = &confirm.note {
+        lines.push(Line::default());
+        lines.extend(
+            wrap(note, text_width)
+                .into_iter()
+                .map(|line| indent(line, theme.dim())),
+        );
+    }
+    lines.push(Line::default());
+    lines.push(buttons(
+        theme,
+        &[("Yes", confirm.yes), ("No", !confirm.yes)],
+    ));
+    let inner = popup(frame, theme, confirm.title, width, lines.len() as u16 + 2);
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 #[cfg(test)]
@@ -609,7 +893,7 @@ mod tests {
             " ".repeat(80),
             "  ‹ Apr 2026                                                                    "
                 .to_string(),
-            "  ←→ month  ↑↓ select  c account  r reload  ? help  q quit                      "
+            "  ←→ month  c account  n new  e edit  t transfer  a accounts  ? help  q quit    "
                 .to_string(),
         ]);
         assert_eq!(render(&mut app, 80, 24), expected);
@@ -663,7 +947,7 @@ mod tests {
         );
         assert_eq!(
             lines[5],
-            "       No entries.                                                              "
+            "       No entries. Press n to add one.                                          "
         );
         assert_eq!(
             lines[20],
@@ -827,8 +1111,14 @@ mod tests {
             lines[1].trim_end(),
             "  The derived files are out of date (3 problems): run `fernico rebuild`."
         );
-        app.handle(key(KeyCode::Char('n')));
-        assert!(render(&mut app, 80, 24)[1].contains("not available yet"));
+        // A notice replaces the warning until the next key.
+        app.notice = Some("Something to say.".into());
+        assert_eq!(
+            render(&mut app, 80, 24)[1].trim_end(),
+            "  Something to say."
+        );
+        app.handle(key(KeyCode::Down));
+        assert!(render(&mut app, 80, 24)[1].contains("out of date"));
     }
 
     #[test]
@@ -862,5 +1152,201 @@ mod tests {
         );
         let lines = render(&mut app, 80, 23);
         assert!(lines.join(" ").contains("(this one is 80×23)"));
+    }
+
+    /// The lines of the screen between two rows, cut to the columns of a centred pop-up.
+    fn popup_lines(lines: &[String], rows: std::ops::Range<usize>, width: usize) -> Vec<String> {
+        let left = (80 - width) / 2;
+        lines[rows]
+            .iter()
+            .map(|line| line.chars().skip(left).take(width).collect())
+            .collect()
+    }
+
+    #[test]
+    fn the_entry_form_follows_the_mockup() {
+        let mut app = app_with(example(), "2026-05-10");
+        app.handle(key(KeyCode::Char('n')));
+        for _ in 0..2 {
+            app.handle(key(KeyCode::Tab));
+        }
+        for c in "Lunch".chars() {
+            app.handle(key(KeyCode::Char(c)));
+        }
+        let lines = render(&mut app, 80, 24);
+        assert_eq!(
+            popup_lines(&lines, 6..17, 60),
+            [
+                "╭─ New entry ──────────────────────────────────────────────╮",
+                "│                                                          │",
+                "│  Date         2026-05-10                                 │",
+                "│  Account      bank ▾  Main bank account                  │",
+                "│  Description  Lunch                                      │",
+                "│  Tags                                                    │",
+                "│  Value                                                   │",
+                "│  Type         ● Expense   ○ Income                       │",
+                "│                                                          │",
+                "│                                       Add     Cancel     │",
+                "╰──────────────────────────────────────────────────────────╯",
+            ]
+        );
+
+        // The terminal cursor is at the end of the description.
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        terminal
+            .backend_mut()
+            .assert_cursor_position((10 + 1 + 15 + 5, 10));
+
+        // The focused label is in the accent colour; the focused button is highlighted.
+        let (x, y) = find(&mut app, "Description  Lunch");
+        assert_eq!(cell_style(&mut app, x, y).fg, Some(Color::LightBlue));
+        let (x, y) = find(&mut app, "Tags");
+        assert_ne!(cell_style(&mut app, x, y).fg, Some(Color::LightBlue));
+        for _ in 0..4 {
+            app.handle(key(KeyCode::Tab));
+        }
+        let lines = render(&mut app, 80, 24);
+        assert!(lines[15].contains("[ Add ]   Cancel"), "{}", lines[15]);
+        let (x, y) = find(&mut app, "[ Add ]");
+        assert_eq!(cell_style(&mut app, x, y).bg, Some(Color::Gray));
+    }
+
+    #[test]
+    fn form_errors_are_shown_under_the_field() {
+        let mut app = app_with(example(), "2026-05-10");
+        app.handle(key(KeyCode::Char('n')));
+        for _ in 0..6 {
+            app.handle(key(KeyCode::Tab));
+        }
+        app.handle(key(KeyCode::Enter));
+        let lines = render(&mut app, 80, 24);
+        let (x, y) = find(&mut app, "the description cannot be empty");
+        assert_eq!(y, 11, "{}", lines.join("\n"));
+        assert_eq!(x, 10 + 1 + 15);
+        assert_eq!(cell_style(&mut app, x, y).fg, Some(Color::Red));
+        assert!(lines[10].contains("Description"));
+        assert!(lines[12].contains("Tags"));
+    }
+
+    #[test]
+    fn long_text_scrolls_to_keep_the_cursor_in_view() {
+        let mut app = app_with(example(), "2026-05-10");
+        app.handle(key(KeyCode::Char('n')));
+        app.handle(key(KeyCode::Tab));
+        app.handle(key(KeyCode::Tab));
+        let text = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ";
+        for c in text.chars() {
+            app.handle(key(KeyCode::Char(c)));
+        }
+        let lines = render(&mut app, 80, 24);
+        assert!(
+            lines[10].contains("Description  ghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ   │"),
+            "{}",
+            lines[10]
+        );
+        assert!(!lines[10].contains("abc"));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        terminal
+            .backend_mut()
+            .assert_cursor_position((10 + 1 + 15 + 40, 10));
+    }
+
+    #[test]
+    fn the_delete_confirmation_has_no_focused() {
+        let mut app = app_with(example(), "2026-05-10");
+        app.handle(key(KeyCode::End));
+        app.handle(key(KeyCode::Char('d')));
+        let lines = render(&mut app, 80, 24);
+        assert_eq!(
+            popup_lines(&lines, 8..14, 60),
+            [
+                "╭─ Delete entry ───────────────────────────────────────────╮",
+                "│                                                          │",
+                "│  Delete \"Lunch\", 25.50 expense on 2026-05-03?            │",
+                "│  This cannot be undone.                                  │",
+                "│                                                          │",
+                "│                                           Yes   [ No ]   │",
+            ]
+        );
+        let (x, y) = find(&mut app, "This cannot be undone.");
+        assert_eq!(cell_style(&mut app, x, y).fg, Some(Color::Red));
+    }
+
+    #[test]
+    fn the_accounts_screen() {
+        let mut app = app_with(example(), "2026-05-10");
+        app.handle(key(KeyCode::Char('a')));
+        app.handle(key(KeyCode::Down));
+        let lines = render(&mut app, 80, 24);
+        let mut expected = vec![
+            "  Accounts                                                                      "
+                .to_string(),
+            " ".repeat(80),
+            "  Shortcut  Description                                                Entries  "
+                .to_string(),
+            format!("  {}  ", "─".repeat(76)),
+            "  bank      Main bank account                                                3  "
+                .to_string(),
+            "> wallet    Cash                                                             2  "
+                .to_string(),
+        ];
+        expected.extend(blank(17));
+        expected.push(
+            "  n new  e edit  d remove  esc back  q quit                                     "
+                .to_string(),
+        );
+        assert_eq!(lines, expected);
+
+        app.handle(key(KeyCode::Char('d')));
+        let lines = render(&mut app, 80, 24);
+        assert_eq!(
+            popup_lines(&lines, 7..17, 60),
+            [
+                "╭─ Remove account ─────────────────────────────────────────╮",
+                "│                                                          │",
+                "│  Remove \"Cash\" (wallet) and its 2 entries in 1 month?    │",
+                "│  All of them will be deleted. This cannot be undone.     │",
+                "│                                                          │",
+                "│  Transfers to or from other accounts keep their other    │",
+                "│  half.                                                   │",
+                "│                                                          │",
+                "│                                           Yes   [ No ]   │",
+                "╰──────────────────────────────────────────────────────────╯",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_accounts_screen_says_what_to_do() {
+        let mut app = app_with(Ledger::new(), "2026-05-10");
+        app.handle(key(KeyCode::Char('a')));
+        let lines = render(&mut app, 80, 24);
+        assert_eq!(lines[4].trim_end(), "  No accounts. Press n to add one.");
+    }
+
+    #[test]
+    fn the_help_lists_every_key() {
+        let mut app = app_with(example(), "2026-05-10");
+        app.handle(key(KeyCode::Char('?')));
+        let lines = render(&mut app, 80, 24);
+        let popup = popup_lines(&lines, 3..21, 72);
+        assert_eq!(popup[0], format!("╭─ Keys {}╮", "─".repeat(63)));
+        for expected in [
+            "│  n          new entry",
+            "│  e Enter    edit the selected entry",
+            "│  d          delete the selected entry",
+            "│  t          transfer between accounts",
+            "│  a          accounts",
+            "│  In forms: Tab and Shift+Tab move, Enter on a button, Esc cancels.",
+        ] {
+            assert!(
+                popup.iter().any(|line| line.starts_with(expected)),
+                "{expected:?} is missing:\n{}",
+                popup.join("\n")
+            );
+        }
+        assert_eq!(popup[17], format!("╰{}╯", "─".repeat(70)));
     }
 }
