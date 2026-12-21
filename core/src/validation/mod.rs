@@ -24,7 +24,7 @@ pub enum ValidationError {
     #[error("the {field} cannot contain tabs or line breaks")]
     ForbiddenCharacter { field: &'static str },
 
-    #[error("invalid value: {0}")]
+    #[error("{0}")]
     InvalidValue(#[from] ParseCentsError),
 
     #[error("the value must be greater than zero")]

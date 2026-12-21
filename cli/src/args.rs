@@ -1,111 +1,147 @@
-//! Command line arguments.
-//!
-//! The commands are only declared for now; they get their behaviour in milestone M2 (see the PRD).
-#![allow(dead_code)]
+//! Command line arguments (PRD §9).
 
-use fernico_core::Cents;
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use chrono::NaiveDate;
+use clap::{ArgAction, Args, Parser, Subcommand};
+use fernico_core::{Amount, Shortcut, Tags, ValidationError};
 
+/// A personal finance manager that keeps its data in plain TSV files.
 #[derive(Parser)]
-pub(crate) struct Arg {
+#[command(name = "fernico", version)]
+pub struct Arg {
     /// Directory where Fernico keeps its data files
-    #[arg(long, global = true, default_value = ".", env = "FERNICO_DATA_DIR")]
-    pub(crate) data_dir: PathBuf,
+    #[arg(
+        long,
+        global = true,
+        default_value = ".",
+        env = "FERNICO_DATA_DIR",
+        value_name = "PATH"
+    )]
+    pub data_dir: PathBuf,
 
+    /// Log more to stderr (-v info, -vv debug, -vvv trace)
+    #[arg(short, long, global = true, action = ArgAction::Count)]
+    pub verbose: u8,
+
+    /// Without a command, the TUI starts
     #[command(subcommand)]
-    pub command: Commands,
+    pub command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Account management
+    /// Manage accounts
     #[command(subcommand)]
-    Account(AccountArgs),
+    Account(AccountCommand),
 
-    /// Import entries from a TSV file
-    #[command()]
+    /// Add an income to an account
+    #[command(visible_alias = "income")]
+    Credit(EntryArgs),
+
+    /// Add an expense to an account
+    #[command(visible_alias = "expense")]
+    Debit(EntryArgs),
+
+    /// Move money from one account to another
+    Transfer(TransferArgs),
+
+    /// Import a list of entries for one account from a TSV file
     Import(ImportArgs),
 
-    /// Add a credit movement
-    #[command()]
-    Credit(CreditArgs),
+    /// Check that the data files are consistent
+    Check,
 
-    /// Add a debit movement
-    #[command()]
-    Debit(DebitArgs),
-
-    /// Transfer values from one account to another
-    #[command()]
-    Transfer(TransferArgs),
+    /// Regenerate account files and Previous balance lines from the month files
+    Rebuild,
 }
 
 #[derive(Subcommand)]
-pub enum AccountArgs {
-    /// Add a new account
-    Add(AddArgs),
+pub enum AccountCommand {
+    /// Add an account
+    Add(AccountArgs),
 
-    /// List the accounts
-    List,
+    /// List the accounts, as `shortcut<TAB>description`
+    #[command(visible_alias = "list")]
+    Ls,
+
+    /// Change an account's description
+    Edit(AccountArgs),
+
+    /// Remove an account and all its entries
+    Rm(RemoveArgs),
 }
 
 #[derive(Args)]
-pub struct AddArgs {
-    /// The short name/identifier for the account
-    pub short: String,
+pub struct AccountArgs {
+    /// The account's shortcut: lowercase letters, digits and '_', starting with a letter
+    pub shortcut: Shortcut,
 
-    /// The full name for the account
-    pub name: String,
+    /// The account's description (the remaining words)
+    #[arg(required = true, num_args = 1..)]
+    pub description: Vec<String>,
 }
 
 #[derive(Args)]
-pub struct DelArgs {
-    /// Identifier of the account to be deleted
-    pub short: String,
+pub struct RemoveArgs {
+    /// Shortcut of the account to remove
+    pub shortcut: Shortcut,
+
+    /// Remove the account and its entries without asking
+    #[arg(short, long)]
+    pub yes: bool,
 }
 
 #[derive(Args)]
-pub struct ImportArgs {
-    /// Name of the file to be imported
-    pub filename: PathBuf,
-}
+pub struct EntryArgs {
+    /// Shortcut of the account
+    pub account: Shortcut,
 
-#[derive(Args)]
-pub struct CreditArgs {
-    /// Short name of the account receiving the credit
-    pub account: String,
+    /// The value, greater than zero, with up to two decimals (`.` or `,`)
+    pub value: Amount,
 
-    /// Value being received
-    pub value: Cents,
+    /// Description of the entry (the remaining words)
+    #[arg(required = true, num_args = 1..)]
+    pub description: Vec<String>,
 
-    /// Optional note.
-    pub note: Option<String>,
-}
+    /// Date of the entry, as YYYY-MM-DD [default: today]
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    pub date: Option<NaiveDate>,
 
-#[derive(Args)]
-pub struct DebitArgs {
-    /// Short name of the account where the debit is being extracted
-    pub account: String,
-
-    /// Value being extracted
-    pub value: Cents,
-
-    /// Optional note.
-    pub note: Option<String>,
+    /// Comma-separated tags
+    #[arg(long, value_parser = parse_tags, value_name = "TAGS")]
+    pub tags: Option<Tags>,
 }
 
 #[derive(Args)]
 pub struct TransferArgs {
-    /// Short name of the account being debited
-    pub debit: String,
+    /// Shortcut of the account the money leaves
+    pub from: Shortcut,
 
-    /// Short name of the account being credited
-    pub credit: String,
+    /// Shortcut of the account the money goes to
+    pub to: Shortcut,
 
-    /// Value being transferred
-    pub value: Cents,
+    /// The value, greater than zero, with up to two decimals (`.` or `,`)
+    pub value: Amount,
 
-    /// Optional note
-    pub note: Option<String>,
+    /// Date of the transfer, as YYYY-MM-DD [default: today]
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    pub date: Option<NaiveDate>,
+}
+
+#[derive(Args)]
+pub struct ImportArgs {
+    /// Shortcut of the account the entries belong to
+    pub account: Shortcut,
+
+    /// TSV file with `date<TAB>description<TAB>tags<TAB>income<TAB>expense` lines
+    pub file: PathBuf,
+
+    /// Only validate the file and show what would change
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+fn parse_tags(value: &str) -> Result<Tags, ValidationError> {
+    Tags::parse(value)
 }

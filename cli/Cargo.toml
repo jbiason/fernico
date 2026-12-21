@@ -5,7 +5,13 @@ edition.workspace = true
 authors.workspace = true
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 clap = { version = "4.5.32", features = ["derive", "env"] }
 fernico-core = { path = "../core" }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+tempfile = "3"
