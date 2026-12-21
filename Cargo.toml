@@ -1,16 +1,14 @@
 [workspace]
-members = [ "cli","core"]
+members = ["cli", "core"]
 default-members = ["cli"]
 resolver = "2"
 
 [workspace.package]
-name = "fernico"
 version = "0.1.0"
 edition = "2021"
 authors = ["Julio Biason <julio.biason@pm.me>"]
 
 [workspace.dependencies]
-tokio = { version = "1.44.1", features = ["rt", "macros"] }
 tracing = "0.1.41"
 
 [profile.release]

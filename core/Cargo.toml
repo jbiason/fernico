@@ -1,12 +1,8 @@
 [package]
-name = "core"
-version = "0.1.0"
-edition = "2021"
+name = "fernico-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
 
 [dependencies]
-clap = { version = "4.5.32", features = ["derive", "env"] }
-sqlx = { version = "0.8", features = [ "runtime-tokio", "sqlite", "chrono" ] }
-chrono = { version = "*" }
-tokio.workspace = true
-tracing.workspace = true
 thiserror = "2.0.12"

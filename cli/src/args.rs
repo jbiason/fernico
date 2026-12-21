@@ -1,13 +1,18 @@
-use core::Cents;
+//! Command line arguments.
+//!
+//! The commands are only declared for now; they get their behaviour in milestone M2 (see the PRD).
+#![allow(dead_code)]
+
+use fernico_core::Cents;
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
 pub(crate) struct Arg {
-    /// Path where Fernico will store its database
-    #[arg(default_value = "./", env = "FERNICO_DB_PATH")]
-    pub(crate) base: PathBuf,
+    /// Directory where Fernico keeps its data files
+    #[arg(long, global = true, default_value = ".", env = "FERNICO_DATA_DIR")]
+    pub(crate) data_dir: PathBuf,
 
     #[command(subcommand)]
     pub command: Commands,
@@ -19,13 +24,9 @@ pub enum Commands {
     #[command(subcommand)]
     Account(AccountArgs),
 
-    /// Import data from CSV files
+    /// Import entries from a TSV file
     #[command()]
     Import(ImportArgs),
-
-    /// Export data to CSV files.
-    #[command()]
-    Export(ExportArgs),
 
     /// Add a credit movement
     #[command()]
@@ -67,25 +68,6 @@ pub struct DelArgs {
 #[derive(Args)]
 pub struct ImportArgs {
     /// Name of the file to be imported
-    pub filename: PathBuf,
-}
-
-#[derive(ValueEnum, Clone)]
-pub enum Export {
-    /// Export accounts
-    Accounts,
-
-    /// Exports movement
-    Movements,
-}
-
-#[derive(Args)]
-pub struct ExportArgs {
-    /// Content to be exported
-    #[arg(value_enum)]
-    pub export: Export,
-
-    /// File to save the results
     pub filename: PathBuf,
 }
 
