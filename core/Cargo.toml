@@ -5,4 +5,9 @@ edition.workspace = true
 authors.workspace = true
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 thiserror = "2.0.12"
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
