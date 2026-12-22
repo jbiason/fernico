@@ -609,7 +609,9 @@ fn delete_confirm(id: EntryId, entry: Entry) -> Confirm {
     };
     let question = format!(
         "Delete \"{}\", {} {kind} on {}?",
-        entry.description, entry.amount, entry.date
+        entry.description,
+        entry.amount.cents().grouped(),
+        entry.date
     );
     let mut confirm = Confirm::new(
         "Delete entry",

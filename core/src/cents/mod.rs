@@ -59,6 +59,28 @@ impl Cents {
     pub fn abs(&self) -> Self {
         Self(self.0.abs())
     }
+
+    /// The value as shown to people, with `,` between thousands: `1,234.50`.
+    ///
+    /// This is for display only: files and editable fields use [`Display`](fmt::Display), as
+    /// [`FromStr`] does not accept thousands separators.
+    pub fn grouped(&self) -> String {
+        let plain = self.to_string();
+        let (integer, decimals) = plain.split_at(plain.len() - 3);
+        let (sign, digits) = match integer.strip_prefix('-') {
+            Some(digits) => ("-", digits),
+            None => ("", integer),
+        };
+
+        let mut text = String::from(sign);
+        for (index, digit) in digits.chars().enumerate() {
+            if index > 0 && (digits.len() - index).is_multiple_of(3) {
+                text.push(',');
+            }
+            text.push(digit);
+        }
+        text + decimals
+    }
 }
 
 impl Add for Cents {
@@ -252,6 +274,23 @@ mod tests {
         assert_eq!(Cents::from(-5).to_string(), "-0.05");
         assert_eq!(Cents::from(-123450).to_string(), "-1234.50");
         assert_eq!(Cents::from(i64::MIN).to_string(), "-92233720368547758.08");
+    }
+
+    #[test]
+    fn groups_thousands() {
+        for (cents, expected) in [
+            (0, "0.00"),
+            (99_999, "999.99"),
+            (100_000, "1,000.00"),
+            (12_345_678, "123,456.78"),
+            (123_456_789, "1,234,567.89"),
+            (-5, "-0.05"),
+            (-99_999, "-999.99"),
+            (-123_450, "-1,234.50"),
+            (i64::MIN, "-92,233,720,368,547,758.08"),
+        ] {
+            assert_eq!(Cents::from(cents).grouped(), expected);
+        }
     }
 
     #[test]

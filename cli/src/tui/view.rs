@@ -121,7 +121,7 @@ fn balance_span(theme: Theme, value: Cents) -> Span<'static> {
     } else {
         Default::default()
     };
-    Span::styled(value.to_string(), style)
+    Span::styled(value.grouped(), style)
 }
 
 /// Cuts text to `width` characters, ending in `…` if it was longer.
@@ -158,7 +158,7 @@ impl Columns {
             .iter()
             .flat_map(|(entry, balance)| [entry.amount.cents(), *balance])
             .chain([previous])
-            .map(|value| value.to_string().len() as u16)
+            .map(|value| value.grouped().len() as u16)
             .max()
             .unwrap_or(0);
         let amount = widest.max("Balance".len() as u16);
@@ -325,8 +325,8 @@ fn draw_ledger(frame: &mut Frame, area: Rect, app: &mut App) {
             .iter()
             .map(|(entry, balance)| {
                 let (income, expense) = match entry.kind {
-                    Kind::Income => (entry.amount.to_string(), String::new()),
-                    Kind::Expense => (String::new(), entry.amount.to_string()),
+                    Kind::Income => (entry.amount.cents().grouped(), String::new()),
+                    Kind::Expense => (String::new(), entry.amount.cents().grouped()),
                 };
                 columns.row([
                     Line::raw(entry.date.format("%d").to_string()),
@@ -868,27 +868,27 @@ mod tests {
         app.handle(key(KeyCode::Down));
         app.handle(key(KeyCode::Down));
         let mut expected = vec![
-            "  May 2026 · General                                    Total balance  4474.50  "
+            "  May 2026 · General                                   Total balance  4,474.50  "
                 .to_string(),
             " ".repeat(80),
-            "  Day  Description                          Account   Income  Expense  Balance  "
+            "  Day  Description                       Account    Income   Expense   Balance  "
                 .to_string(),
             format!("  {}  ", "─".repeat(76)),
-            "       Previous balance                                                1500.00  "
+            "       Previous balance                                               1,500.00  "
                 .to_string(),
-            "  01   Salary                               bank     3000.00           4500.00  "
+            "  01   Salary                            bank     3,000.00            4,500.00  "
                 .to_string(),
-            "  03   Transfer to Cash                     bank               100.00  4400.00  "
+            "  03   Transfer to Cash                  bank                 100.00  4,400.00  "
                 .to_string(),
-            "> 03   Transfer from Main bank account      wallet    100.00           4500.00  "
+            "> 03   Transfer from Main bank account   wallet     100.00            4,500.00  "
                 .to_string(),
-            "  03   Lunch                                wallet              25.50  4474.50  "
+            "  03   Lunch                             wallet                25.50  4,474.50  "
                 .to_string(),
         ];
         expected.extend(blank(10));
         expected.extend([
             format!("  {}  ", "─".repeat(76)),
-            "       Current balance                                                 4474.50  "
+            "       Current balance                                                4,474.50  "
                 .to_string(),
             " ".repeat(80),
             "  ‹ Apr 2026                                                                    "
@@ -1034,7 +1034,7 @@ mod tests {
         assert!(lines[5].starts_with("> 01   Coffee 1.0 "), "{}", lines[5]);
         assert!(lines[4].contains("Previous balance"));
         assert!(lines[20].contains("Current balance"));
-        assert!(lines[20].ends_with("4418.50  "), "{}", lines[20]);
+        assert!(lines[20].ends_with("4,418.50  "), "{}", lines[20]);
 
         app.handle(key(KeyCode::End));
         let lines = render(&mut app, 80, 24);
@@ -1064,7 +1064,7 @@ mod tests {
         let mut app = app_with(ledger, "2026-05-10");
         let lines = render(&mut app, 80, 24);
         assert!(
-            lines[9].contains("A very long description that does …  bank"),
+            lines[9].contains("A very long description that do…  bank"),
             "{}",
             lines[9]
         );

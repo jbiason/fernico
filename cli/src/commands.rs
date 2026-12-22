@@ -253,13 +253,19 @@ fn describe(entry: &Entry) -> String {
     };
     format!(
         "{}  {}  {kind} {}  {}{tags}",
-        entry.date, entry.account, entry.amount, entry.description
+        entry.date,
+        entry.account,
+        entry.amount.cents().grouped(),
+        entry.description
     )
 }
 
 fn balance(ledger: &Ledger, account: &Shortcut, month: YearMonth) -> String {
     let balance = ledger.closing_balance(&Scope::Account(account.clone()), month);
-    format!("Balance of {account} at the end of {month}: {balance}")
+    format!(
+        "Balance of {account} at the end of {month}: {}",
+        balance.grouped()
+    )
 }
 
 // ----- Import -----
@@ -361,8 +367,8 @@ impl ImportReport {
             "New months: {}\nBalance of {} through all months: {} → {}",
             month_ranges(&self.new_months),
             self.account,
-            self.before,
-            self.after
+            self.before.grouped(),
+            self.after.grouped()
         )
     }
 

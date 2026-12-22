@@ -5,18 +5,18 @@ files: one file per month, readable in any text editor or spreadsheet, easy to
 keep in git.
 
 ```
-  May 2026 · General                                    Total balance  4474.50
+  May 2026 · General                                   Total balance  4,474.50
 
-  Day  Description                          Account   Income  Expense  Balance
+  Day  Description                       Account    Income   Expense   Balance
   ────────────────────────────────────────────────────────────────────────────
-       Previous balance                                                1500.00
-  01   Salary                               bank     3000.00           4500.00
-  03   Transfer to Cash                     bank               100.00  4400.00
-> 03   Transfer from Main bank account      wallet    100.00           4500.00
-  03   Lunch                                wallet              25.50  4474.50
+       Previous balance                                               1,500.00
+  01   Salary                            bank     3,000.00            4,500.00
+  03   Transfer to Cash                  bank                 100.00  4,400.00
+> 03   Transfer from Main bank account   wallet     100.00            4,500.00
+  03   Lunch                             wallet                25.50  4,474.50
 
   ────────────────────────────────────────────────────────────────────────────
-       Current balance                                                 4474.50
+       Current balance                                                4,474.50
 
   ‹ Apr 2026
   ←→ month  c account  n new  e edit  t transfer  a accounts  ? help  q quit
@@ -96,7 +96,8 @@ it, and `Esc` cancels.
 - **Account:** `↑` `↓` choose the account.
 - **Type:** `←` `→` or `Space` switch between expense and income.
 
-Values accept `.` or `,` as the decimal separator. Problems are shown in red
+Values are shown with `,` between thousands (`1,234.50`), but are typed without
+it: both `.` and `,` are accepted as the decimal separator. Problems are shown in red
 under the field.
 
 A new entry starts with today's date in the current month, or the first day of

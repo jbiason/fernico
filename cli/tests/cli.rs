@@ -154,8 +154,8 @@ fn credit_and_debit_add_entries() {
     ])
     .success()
     .stdout(
-        "2026-05-01  bank  income  3000.00  Salary [work]\n\
-             Balance of bank at the end of 2026-05: 3000.00\n",
+        "2026-05-01  bank  income  3,000.00  Salary [work]\n\
+             Balance of bank at the end of 2026-05: 3,000.00\n",
     );
     data.run(&[
         "expense",
@@ -171,7 +171,7 @@ fn credit_and_debit_add_entries() {
     .success()
     .stdout(
         "2026-05-03  bank  expense 25.50  Lunch at the corner\n\
-             Balance of bank at the end of 2026-05: 2974.50\n",
+             Balance of bank at the end of 2026-05: 2,974.50\n",
     );
     data.run(&["income", "bank", "1", "Refund", "--date", "2026-04-10"])
         .success();
