@@ -163,6 +163,14 @@ pub enum Popup {
     Confirm(Confirm),
 }
 
+/// The row of an account in the Accounts screen.
+fn account_row(ledger: &Ledger, shortcut: &Shortcut) -> Option<usize> {
+    ledger
+        .accounts()
+        .iter()
+        .position(|account| account.shortcut() == shortcut)
+}
+
 pub struct App {
     pub theme: Theme,
     pub screen: Screen,
@@ -226,7 +234,13 @@ impl App {
             .unwrap_or_else(|| self.start_month(&ledger));
 
         let selected = self.table.selected();
-        let account_count = ledger.accounts().len();
+        // Accounts are sorted, so one added before the selected one moves it down.
+        let account_row = self.accounts.map(|row| {
+            self.view()
+                .and_then(|view| view.ledger.accounts().get(row))
+                .and_then(|account| account_row(&ledger, account.shortcut()))
+                .unwrap_or_else(|| row.min(ledger.accounts().len().saturating_sub(1)))
+        });
         self.screen = Screen::Ledger(View {
             ledger,
             stale,
@@ -234,9 +248,7 @@ impl App {
             month,
         });
         self.select(selected.or(Some(0)));
-        if let Some(row) = &mut self.accounts {
-            *row = (*row).min(account_count.saturating_sub(1));
-        }
+        self.accounts = account_row;
     }
 
     /// After a change was applied (or refused): reload, close the pop-up and select what changed,
@@ -248,20 +260,22 @@ impl App {
     ) {
         let error = match result {
             Ok(ids) => {
-                let purpose = match self.popup.take() {
-                    Some(Popup::Form(form)) => {
-                        if matches!(form.purpose, Purpose::NewEntry | Purpose::Transfer) {
-                            self.last_account = form.chosen_account().cloned();
-                        }
-                        Some(form.purpose)
+                let mut added = None;
+                if let Some(Popup::Form(mut form)) = self.popup.take() {
+                    if matches!(form.purpose, Purpose::NewEntry | Purpose::Transfer) {
+                        self.last_account = form.chosen_account().cloned();
                     }
-                    _ => None,
-                };
+                    if let Some(Change::AddAccount(account)) = form.change() {
+                        added = Some(account.shortcut().clone());
+                    }
+                }
                 self.reload(loaded);
                 self.focus_entry(&ids);
-                if purpose == Some(Purpose::NewAccount) {
-                    let count = self.view().map_or(0, |view| view.ledger.accounts().len());
-                    self.accounts = Some(count.saturating_sub(1));
+                if let Some(shortcut) = added {
+                    self.accounts = self
+                        .view()
+                        .and_then(|view| account_row(&view.ledger, &shortcut))
+                        .or(self.accounts);
                 }
                 return;
             }
@@ -1192,9 +1206,9 @@ pub mod tests {
         assert_eq!(session.app.popup, None);
         assert_eq!(
             session.file("accounts.tsv"),
-            "bank\tMain bank account\nwallet\tCash\ncard\tCredit card\n"
+            "bank\tMain bank account\ncard\tCredit card\nwallet\tCash\n"
         );
-        assert_eq!(session.app.accounts, Some(2));
+        assert_eq!(session.app.accounts, Some(1));
 
         // A shortcut that exists is refused in the form.
         session.press(KeyCode::Char('n'));

@@ -621,7 +621,7 @@ fn draw_scope_picker(frame: &mut Frame, app: &App, highlighted: usize) {
 }
 
 fn draw_help(frame: &mut Frame, theme: Theme) {
-    const KEYS: [(&str, &str); 14] = [
+    const KEYS: [(&str, &str); 15] = [
         ("← →", "previous / next month"),
         ("↑ ↓", "select an entry"),
         ("PgUp PgDn", "move a page"),
@@ -639,6 +639,7 @@ fn draw_help(frame: &mut Frame, theme: Theme) {
             "",
             "In forms: Tab and Shift+Tab move, Enter on a button, Esc cancels.",
         ),
+        ("", "In an account field, a letter goes to the first match."),
     ];
     let inner = popup(frame, theme, "Keys", 72, KEYS.len() as u16 + 4);
     let lines: Vec<Line> = KEYS
@@ -1331,7 +1332,7 @@ mod tests {
         let mut app = app_with(example(), "2026-05-10");
         app.handle(key(KeyCode::Char('?')));
         let lines = render(&mut app, 80, 24);
-        let popup = popup_lines(&lines, 3..21, 72);
+        let popup = popup_lines(&lines, 2..21, 72);
         assert_eq!(popup[0], format!("╭─ Keys {}╮", "─".repeat(63)));
         for expected in [
             "│  n          new entry",
@@ -1340,6 +1341,7 @@ mod tests {
             "│  t          transfer between accounts",
             "│  a          accounts",
             "│  In forms: Tab and Shift+Tab move, Enter on a button, Esc cancels.",
+            "│  In an account field, a letter goes to the first match.",
         ] {
             assert!(
                 popup.iter().any(|line| line.starts_with(expected)),
@@ -1347,6 +1349,6 @@ mod tests {
                 popup.join("\n")
             );
         }
-        assert_eq!(popup[17], format!("╰{}╯", "─".repeat(70)));
+        assert_eq!(popup[18], format!("╰{}╯", "─".repeat(70)));
     }
 }

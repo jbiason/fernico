@@ -183,8 +183,8 @@ impl DataDir {
         Ok((result, changes))
     }
 
-    /// Regenerates all derived data from `accounts.tsv` and the month files: sorts entries by
-    /// day, fills in missing months, rewrites every account file and Previous balance line, and
+    /// Regenerates all derived data from `accounts.tsv` and the month files: sorts accounts
+    /// by shortcut and entries by day, fills in missing months, rewrites every account file and Previous balance line, and
     /// removes account files of accounts that are no longer in `accounts.tsv`.
     ///
     /// Refuses to run, writing nothing, if the month files have problems. Running it twice in a

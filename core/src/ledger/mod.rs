@@ -71,7 +71,7 @@ pub struct Usage {
 /// All of Fernico's data, in memory.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Ledger {
-    /// In `accounts.tsv` order.
+    /// Sorted by shortcut.
     accounts: Vec<Account>,
     /// Every month of the ledger range, with no gaps. Entries are in day order.
     months: BTreeMap<YearMonth, Vec<Entry>>,
@@ -88,17 +88,18 @@ impl Ledger {
     /// Builds the ledger from the contents of the data files.
     ///
     /// Only `accounts.tsv` and the month files are read; account files only tell where each
-    /// account's range starts. Missing months are filled in and entries are sorted by day (stable),
-    /// so rendering the result fixes any derived data that is out of date.
+    /// account's range starts. Accounts are sorted by shortcut, missing months are filled in and
+    /// entries are sorted by day (stable), so rendering the result fixes any derived data that is out of date.
     ///
     /// Fails if `accounts.tsv` or a month file has invalid lines, or if an entry belongs to an
     /// account that is not in `accounts.tsv`.
     pub fn from_files(files: &Files) -> Result<Self, Vec<Problem>> {
         let mut problems = Vec::new();
-        let accounts = files
+        let mut accounts = files
             .get(ACCOUNTS_FILE)
             .map(|text| tsv::parse_accounts(text, ACCOUNTS_FILE, &mut problems))
             .unwrap_or_default();
+        accounts.sort_by(|a, b| a.shortcut().cmp(b.shortcut()));
         let known: BTreeSet<&Shortcut> = accounts.iter().map(Account::shortcut).collect();
 
         let mut months: BTreeMap<YearMonth, Vec<Entry>> = BTreeMap::new();
@@ -203,7 +204,7 @@ impl Ledger {
 
     // ----- Queries -----
 
-    /// The accounts, in `accounts.tsv` order.
+    /// The accounts, sorted by shortcut.
     pub fn accounts(&self) -> &[Account] {
         &self.accounts
     }
@@ -281,7 +282,10 @@ impl Ledger {
         if self.account(account.shortcut()).is_some() {
             return Err(LedgerError::AccountExists(account.shortcut().clone()));
         }
-        self.accounts.push(account);
+        let index = self
+            .accounts
+            .partition_point(|a| a.shortcut() < account.shortcut());
+        self.accounts.insert(index, account);
         Ok(())
     }
 

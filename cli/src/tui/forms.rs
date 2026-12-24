@@ -169,7 +169,7 @@ impl DateField {
     }
 }
 
-/// One of a list of accounts, changed with `↑`/`↓`.
+/// One of a list of accounts, changed with `↑`/`↓` or by typing the first letter of a shortcut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
     /// Shortcut and description of each account.
@@ -198,7 +198,26 @@ impl Choice {
         match key.code {
             KeyCode::Up => self.index = (self.index + count - 1) % count,
             KeyCode::Down => self.index = (self.index + 1) % count,
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.jump_to(c)
+            }
             _ => {}
+        }
+    }
+
+    /// Selects the first account whose shortcut starts with a letter, if there is one.
+    fn jump_to(&mut self, letter: char) {
+        let letter = letter.to_ascii_lowercase();
+        if let Some(index) = self
+            .options
+            .iter()
+            .position(|(shortcut, _)| shortcut.as_str().starts_with(letter))
+        {
+            self.index = index;
         }
     }
 }
@@ -752,6 +771,29 @@ mod tests {
         let mut expected = entry("2026-05-03", "bank", "Lunch", Kind::Expense, "25.50");
         expected.tags = Tags::parse("food,out").unwrap();
         assert_eq!(form.change(), Some(Change::Add(expected)));
+    }
+
+    #[test]
+    fn typing_a_letter_jumps_to_an_account() {
+        let accounts = ["bank", "card", "cash", "wallet"]
+            .map(|shortcut| Account::new(sc(shortcut), "An account").unwrap());
+        let mut form = Form::new_entry(date("2026-05-03"), &accounts, None);
+        form.focus = ACCOUNT;
+        for (letter, expected) in [
+            ('w', "wallet"),
+            ('c', "card"),
+            // The first match again, not the next one.
+            ('c', "card"),
+            // No shortcut starts with it.
+            ('x', "card"),
+            ('B', "bank"),
+        ] {
+            form.handle(key(KeyCode::Char(letter)));
+            assert_eq!(form.choice(ACCOUNT), &sc(expected), "after {letter}");
+        }
+        form.handle(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert_eq!(form.choice(ACCOUNT), &sc("bank"));
+        assert_eq!(form.focused_field(), Some(ACCOUNT));
     }
 
     #[test]

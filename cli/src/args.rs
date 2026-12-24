@@ -140,7 +140,7 @@ pub enum AccountCommand {
     /// Add an account
     Add(AccountArgs),
 
-    /// List the accounts, as `shortcut<TAB>description`
+    /// List the accounts by shortcut, as `shortcut<TAB>description`
     #[command(visible_alias = "list")]
     Ls,
 

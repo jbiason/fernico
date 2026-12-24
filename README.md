@@ -93,7 +93,8 @@ In forms, `Tab` and `Shift+Tab` move between fields, `Enter` on a button runs
 it, and `Esc` cancels.
 - **Date:** `←` `→` pick the year, month or day, and `↑` `↓` change it (or type
   the digits).
-- **Account:** `↑` `↓` choose the account.
+- **Account:** `↑` `↓` choose the account. Typing a letter goes to the first
+  account whose shortcut starts with it, if there is one.
 - **Type:** `←` `→` or `Space` switch between expense and income.
 
 Values are shown with `,` between thousands (`1,234.50`), but are typed without
@@ -121,7 +122,7 @@ fernico [--data-dir <path>] [-v...] [<command>]
 | Command | What it does |
 |---|---|
 | `account add <shortcut> <description...>` | Add an account |
-| `account ls` | List the accounts, as `shortcut<TAB>description` |
+| `account ls` | List the accounts by shortcut, as `shortcut<TAB>description` |
 | `account edit <shortcut> <description...>` | Change an account's description |
 | `account rm <shortcut> [--yes]` | Remove an account and all its entries |
 | `credit <account> <value> <description...> [--date D] [--tags a,b]` | Add an income (alias `income`) |
@@ -224,8 +225,8 @@ bank	Main bank account
 wallet	Cash
 ```
 
-- One account per line, in the order they were added. This is also the order
-  they are shown in.
+- One account per line, sorted by shortcut. This is also the order they are
+  shown in. Lines in another order are accepted, and sorted on the next change.
 - **Shortcut:** 1 to 16 characters: lowercase letters, digits and `_`, starting
   with a letter. `general` is reserved. Shortcuts are used in file names and
   entries, so they never change.

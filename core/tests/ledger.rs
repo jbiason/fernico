@@ -829,3 +829,19 @@ fn adding_several_entries_is_all_or_nothing() {
     assert_eq!(ledger.account_start(&sc("wallet")), Some(ym("2027-01")));
     assert_consistent(&ledger);
 }
+
+#[test]
+fn accounts_are_sorted_by_shortcut() {
+    let files = Files::from([(
+        "accounts.tsv".to_string(),
+        "wallet\tCash\nbank\tMain bank account\n".to_string(),
+    )]);
+    let mut ledger = Ledger::from_files(&files).unwrap();
+    ledger
+        .add_account(Account::new(sc("card"), "Credit card").unwrap())
+        .unwrap();
+    assert_eq!(
+        file(&ledger, "accounts.tsv"),
+        "bank\tMain bank account\ncard\tCredit card\nwallet\tCash\n"
+    );
+}

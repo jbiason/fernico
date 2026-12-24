@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Accounts are always sorted by shortcut, in the TUI, in `account ls` and in
+  `accounts.tsv`. An existing `accounts.tsv` is sorted on the next change.
+- In the account fields of the TUI forms, typing a letter goes to the first
+  account whose shortcut starts with it.
+
 ## 0.2.1
 
 - Values in the TUI and in command output have a thousands separator:
