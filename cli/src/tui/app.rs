@@ -1,10 +1,12 @@
 //! The TUI's state and what each key does (PRD §8.1, §8.4). Nothing here touches the terminal,
 //! so it can be tested directly.
 
+use std::collections::BTreeSet;
+
 use chrono::NaiveDate;
 use fernico_core::{
-    verify, DataDir, Entry, EntryId, Kind, Ledger, LedgerError, Scope, Shortcut, StoreError,
-    YearMonth,
+    verify, DataDir, Entry, EntryId, Kind, Ledger, LedgerError, Report, ReportRow, RowKind, Scope,
+    Shortcut, StoreError, YearMonth,
 };
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
@@ -72,6 +74,8 @@ pub fn perform(data: &DataDir, change: &Change) -> Result<Vec<EntryId>, StoreErr
 }
 
 /// What the event loop should do after a key.
+// One is made per key press, so the size of the largest variant does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Continue,
@@ -163,6 +167,27 @@ pub enum Popup {
     Confirm(Confirm),
 }
 
+/// The category report, for the month and scope of the main screen.
+#[derive(Default)]
+pub struct ReportScreen {
+    pub table: TableState,
+    /// Keys of the categories whose subcategories are hidden.
+    collapsed: BTreeSet<String>,
+}
+
+impl ReportScreen {
+    pub fn is_collapsed(&self, key: &str) -> bool {
+        self.collapsed.contains(key)
+    }
+
+    /// The report and the lines of it that are shown.
+    pub fn contents(&self, view: &View) -> (Report, Vec<ReportRow>) {
+        let report = view.ledger.report(&view.scope, view.month, view.month);
+        let rows = report.rows(|key| self.is_collapsed(key));
+        (report, rows)
+    }
+}
+
 /// The row of an account in the Accounts screen.
 fn account_row(ledger: &Ledger, shortcut: &Shortcut) -> Option<usize> {
     ledger
@@ -183,6 +208,8 @@ pub struct App {
     pub notice: Option<String>,
     /// The Accounts screen, with its selected row, when it is open.
     pub accounts: Option<usize>,
+    /// The category report, when it is open.
+    pub report: Option<ReportScreen>,
     /// The account of the last entry added, the default for the next one.
     last_account: Option<Shortcut>,
     today: NaiveDate,
@@ -198,6 +225,7 @@ impl App {
             page: 1,
             notice: None,
             accounts: None,
+            report: None,
             last_account: None,
             today,
         };
@@ -419,6 +447,9 @@ impl App {
         if let Some(row) = self.accounts {
             return self.accounts_key(key, row);
         }
+        if let Some(report) = self.report.take() {
+            return self.report_key(key, report);
+        }
 
         let Screen::Ledger(view) = &self.screen else {
             unreachable!("checked above")
@@ -441,14 +472,7 @@ impl App {
             KeyCode::PageDown => self.move_selection(page),
             KeyCode::Home => self.select(Some(0)),
             KeyCode::End => self.select(Some(usize::MAX)),
-            KeyCode::Char('c') => {
-                let current = view
-                    .scopes()
-                    .iter()
-                    .position(|scope| *scope == view.scope)
-                    .unwrap_or(0);
-                self.popup = Some(Popup::Scope(current));
-            }
+            KeyCode::Char('c') => self.open_scope_picker(),
             KeyCode::Char('?') => self.popup = Some(Popup::Help),
             KeyCode::Char('n') => {
                 let accounts = view.ledger.accounts();
@@ -456,7 +480,12 @@ impl App {
                     self.notice = Some("There are no accounts yet: press a to add one.".into());
                 } else {
                     let account = view.shown_account().or(self.last_account.as_ref());
-                    let form = Form::new_entry(self.default_date(view.month), accounts, account);
+                    let form = Form::new_entry(
+                        self.default_date(view.month),
+                        accounts,
+                        &view.ledger.categories(),
+                        account,
+                    );
                     self.popup = Some(Popup::Form(form));
                 }
             }
@@ -472,7 +501,12 @@ impl App {
             }
             KeyCode::Char('e') | KeyCode::Enter => {
                 if let Some((id, entry)) = self.selected_entry() {
-                    let form = Form::edit_entry(id, entry, view.ledger.accounts());
+                    let form = Form::edit_entry(
+                        id,
+                        entry,
+                        view.ledger.accounts(),
+                        &view.ledger.categories(),
+                    );
                     self.popup = Some(Popup::Form(form));
                 }
             }
@@ -483,6 +517,11 @@ impl App {
                 }
             }
             KeyCode::Char('a') => self.accounts = Some(0),
+            KeyCode::Char('g') => {
+                let mut report = ReportScreen::default();
+                report.table.select(Some(0));
+                self.report = Some(report);
+            }
             _ => {}
         }
         Action::Continue
@@ -591,6 +630,64 @@ impl App {
         Action::Continue
     }
 
+    fn open_scope_picker(&mut self) {
+        let Some(view) = self.view() else { return };
+        let current = view
+            .scopes()
+            .iter()
+            .position(|scope| *scope == view.scope)
+            .unwrap_or(0);
+        self.popup = Some(Popup::Scope(current));
+    }
+
+    /// The category report. It was taken out of the app, and goes back unless it is closed.
+    fn report_key(&mut self, key: KeyEvent, mut report: ReportScreen) -> Action {
+        let Some(view) = self.view() else {
+            return Action::Continue;
+        };
+        let (_, rows) = report.contents(view);
+        let last = rows.len().saturating_sub(1);
+        let row = report.table.selected().unwrap_or(0).min(last);
+        let page = self.page.max(1);
+        let mut action = Action::Continue;
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('g') => return Action::Continue,
+            KeyCode::Char('q') => return Action::Quit,
+            KeyCode::Char('r') => action = Action::Reload,
+            KeyCode::Char('?') => self.popup = Some(Popup::Help),
+            KeyCode::Char('c') => self.open_scope_picker(),
+            KeyCode::Left => {
+                let month = view.previous_month();
+                self.show_month(month);
+            }
+            KeyCode::Right => {
+                let month = view.next_month();
+                self.show_month(month);
+            }
+            KeyCode::Up => report.table.select(Some(row.saturating_sub(1))),
+            KeyCode::Down => report.table.select(Some((row + 1).min(last))),
+            KeyCode::PageUp => report.table.select(Some(row.saturating_sub(page))),
+            KeyCode::PageDown => report.table.select(Some((row + page).min(last))),
+            KeyCode::Home => report.table.select(Some(0)),
+            KeyCode::End => report.table.select(Some(last)),
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                if let Some(RowKind::Category {
+                    key,
+                    has_children: true,
+                    ..
+                }) = rows.get(row).map(|row| &row.kind)
+                {
+                    if !report.collapsed.remove(key) {
+                        report.collapsed.insert(key.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.report = Some(report);
+        action
+    }
+
     fn scope_picker(&mut self, key: KeyEvent, highlighted: usize) {
         let Screen::Ledger(view) = &mut self.screen else {
             self.popup = None;
@@ -670,6 +767,8 @@ pub mod tests {
             tags: Tags::empty(),
             kind,
             amount: value.parse::<Amount>().unwrap(),
+            category: None,
+            extra: String::new(),
         }
     }
 
@@ -971,6 +1070,8 @@ pub mod tests {
         session.tab(1);
         session.type_text("Coffee");
         session.tab(1);
+        session.type_text("Food/Out");
+        session.tab(1);
         session.type_text("Food, out");
         session.tab(1);
         session.type_text("3,5");
@@ -981,9 +1082,9 @@ pub mod tests {
         ));
 
         assert_eq!(session.app.popup, None);
-        assert!(session
-            .file("2026-05.tsv")
-            .ends_with("03\twallet\tLunch\t\t\t25.50\n10\twallet\tCoffee\tFood,out\t\t3.50\n"));
+        assert!(session.file("2026-05.tsv").ends_with(
+            "03\twallet\tLunch\t\t\t25.50\n10\twallet\tCoffee\tFood,out\t\t3.50\tFood/Out\n"
+        ));
         assert!(session.file("wallet-2026-05.tsv").contains("Coffee"));
         assert_eq!(session.selected().unwrap().description.as_str(), "Coffee");
         assert_eq!(session.app.table.selected(), Some(4));
@@ -1002,7 +1103,7 @@ pub mod tests {
         session.type_text("20260715");
         session.tab(2);
         session.type_text("Rent");
-        session.tab(2);
+        session.tab(3);
         session.type_text("800");
         session.tab(2);
         session.press(KeyCode::Enter);
@@ -1045,7 +1146,7 @@ pub mod tests {
         session.press(KeyCode::End);
         session.press(KeyCode::Enter);
         assert_eq!(session.form().title, "Edit entry");
-        session.tab(4);
+        session.tab(5);
         session.press(KeyCode::End);
         for _ in 0..5 {
             session.press(KeyCode::Backspace);
@@ -1068,7 +1169,7 @@ pub mod tests {
         session.press(KeyCode::Char('e'));
         session.press(KeyCode::Left);
         session.press(KeyCode::Down);
-        session.tab(6);
+        session.tab(7);
         session.press(KeyCode::Enter);
         assert_eq!(session.app.view().unwrap().month, ym("2026-04"));
         assert_eq!(session.selected().unwrap().description.as_str(), "Lunch");
@@ -1106,7 +1207,7 @@ pub mod tests {
     fn deleting_from_the_edit_panel() {
         let mut session = Session::new(example(), "2026-05-10");
         session.press(KeyCode::Enter);
-        session.tab(7);
+        session.tab(8);
         session.press(KeyCode::Enter);
         assert_eq!(session.confirm().title, "Delete entry");
         // No goes back to the form.
@@ -1288,7 +1389,7 @@ pub mod tests {
             })
             .unwrap();
 
-        session.tab(4);
+        session.tab(5);
         session.press(KeyCode::Enter);
         assert_eq!(session.app.popup, None);
         assert_eq!(
@@ -1308,7 +1409,7 @@ pub mod tests {
         session.press(KeyCode::Char('n'));
         session.tab(2);
         session.type_text("Coffee");
-        session.tab(2);
+        session.tab(3);
         session.type_text("3");
         session.tab(2);
 
@@ -1325,5 +1426,41 @@ pub mod tests {
         session.press(KeyCode::Enter);
         assert_eq!(session.app.popup, None);
         assert_eq!(session.disk().entries(ym("2026-05")).len(), 5);
+    }
+
+    #[test]
+    fn the_report_collapses_and_follows_the_month_and_account() {
+        let mut ledger = example();
+        for (on, category) in [("2026-05-04", "House/Repairs"), ("2026-04-04", "House")] {
+            let mut entry = entry(on, "bank", "Tap", Kind::Expense, "40");
+            entry.category = Some(category.parse().unwrap());
+            ledger.add_entry(entry).unwrap();
+        }
+        let mut app = app_with(ledger, "2026-05-10");
+        let labels = |app: &App| -> Vec<String> {
+            let report = app.report.as_ref().expect("the report is open");
+            let (_, rows) = report.contents(app.view().unwrap());
+            rows.iter().map(|row| row.label().to_string()).collect()
+        };
+        app.handle(key(KeyCode::Char('g')));
+        assert_eq!(labels(&app), ["House", "Repairs", "(uncategorized)"]);
+        app.handle(key(KeyCode::Enter));
+        assert_eq!(labels(&app), ["House", "(uncategorized)"]);
+        app.handle(key(KeyCode::Char(' ')));
+        assert_eq!(labels(&app).len(), 3);
+
+        app.handle(key(KeyCode::Left));
+        assert_eq!(month(&app), ym("2026-04"));
+        assert_eq!(labels(&app), ["House", "(uncategorized)"]);
+        app.handle(key(KeyCode::Char('c')));
+        app.handle(key(KeyCode::End));
+        app.handle(key(KeyCode::Enter));
+        // The wallet has nothing in April.
+        assert!(labels(&app).is_empty());
+        app.handle(key(KeyCode::Down));
+        app.handle(key(KeyCode::Enter));
+        assert_eq!(app.handle(key(KeyCode::Char('r'))), Action::Reload);
+        assert_eq!(app.handle(key(KeyCode::Esc)), Action::Continue);
+        assert!(app.report.is_none());
     }
 }

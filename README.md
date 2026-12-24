@@ -19,7 +19,7 @@ keep in git.
        Current balance                                                4,474.50
 
   ‹ Apr 2026
-  ←→ month  c account  n new  e edit  t transfer  a accounts  ? help  q quit
+  ←→ month  c account  n new  g report  t transfer  a accounts  ? help  q quit
 ```
 
 - **Plain files.** The data is a set of TSV files in one folder. Fernico keeps
@@ -29,6 +29,8 @@ keep in git.
   use the commands from the shell and from scripts.
 - **Balances that carry over.** Every file starts with the balance carried in
   from the month before, for all accounts and for each account on its own.
+- **Categories.** Give entries a category such as `House/Repairs`, and see the
+  balance of each one as a tree.
 - **Imports.** Load a list of entries that spans many months, such as the
   payments of a loan, in one go.
 
@@ -85,6 +87,7 @@ entries dated in the future.
 | `d` | Delete the selected entry (asks first) |
 | `t` | Transfer between accounts |
 | `a` | Accounts: add, edit and remove accounts |
+| `g` | Category report for the month and account being shown |
 | `r` | Reload the files from disk |
 | `?` | Show every key |
 | `q` `Esc` | Quit (`Esc` goes back from the Accounts screen) |
@@ -95,6 +98,8 @@ it, and `Esc` cancels.
   the digits).
 - **Account:** `↑` `↓` choose the account. Typing a letter goes to the first
   account whose shortcut starts with it, if there is one.
+- **Category:** existing categories are suggested as you type. `→` accepts the
+  suggestion, and `↑` `↓` go through all of them.
 - **Type:** `←` `→` or `Space` switch between expense and income.
 
 Values are shown with `,` between thousands (`1,234.50`), but are typed without
@@ -125,10 +130,11 @@ fernico [--data-dir <path>] [-v...] [<command>]
 | `account ls` | List the accounts by shortcut, as `shortcut<TAB>description` |
 | `account edit <shortcut> <description...>` | Change an account's description |
 | `account rm <shortcut> [--yes]` | Remove an account and all its entries |
-| `credit <account> <value> <description...> [--date D] [--tags a,b]` | Add an income (alias `income`) |
-| `debit <account> <value> <description...> [--date D] [--tags a,b]` | Add an expense (alias `expense`) |
+| `credit <account> <value> <description...> [--date D] [--tags a,b] [--category C]` | Add an income (alias `income`) |
+| `debit <account> <value> <description...> [--date D] [--tags a,b] [--category C]` | Add an expense (alias `expense`) |
 | `transfer <from> <to> <value> [--date D]` | Move money between two accounts |
 | `import <account> <file> [--dry-run]` | Import entries for one account from a TSV file |
+| `report [<period>] [--from M] [--to M] [--account A] [--tsv]` | Show the balance of each category |
 | `check` | Check that the files are consistent |
 | `rebuild` | Regenerate the derived data from the month files |
 | `tui` | Start the TUI, the same as no command |
@@ -147,15 +153,53 @@ fernico [--data-dir <path>] [-v...] [<command>]
 `fernico --help` and `fernico <command> --help` describe each command in more
 detail.
 
+### Categories
+
+An entry can have one category, written as a path. It also counts in every
+parent: an entry in `House/Repairs` is part of `House` too, but has nothing to do
+with `Vehicle/Repairs`. Categories don't need to be created: one exists while an
+entry uses it. If a category is typed with different case, the existing spelling
+is used.
+
+```sh
+fernico debit bank 40 New tap --category House/Repairs
+fernico report 2026-05
+```
+
+```
+2026-05 · General
+House                -115.00
+  Cleaning            -60.00
+  Repairs             -40.00
+  (no subcategory)    -15.00
+Payments            3,000.00
+  Salary            3,000.00
+(uncategorized)       -25.50
+Total               2,859.50
+```
+
+- **Balances** are income minus expenses, so spending is negative.
+- **`(no subcategory)`** holds the entries placed directly in a category that
+  also has subcategories.
+- **Transfers** have no category. With all accounts together, their two halves
+  cancel out.
+- **The period** is a month (`2026-05`), a year (`2026`) or `--from` and `--to`.
+  The default is the current month.
+- **`--tsv`** prints `category<TAB>balance` lines for spreadsheets, each with only
+  the entries directly in that category, so they can be summed.
+
+In the TUI, `g` opens the report. `←` `→` change the month, `c` changes the
+account, and `Space` or `Enter` collapses a category.
+
 ### Importing
 
 `fernico import` loads a list of entries for one account. The entries can span
 many months; each goes to the files of its date, and everything is written in
-one go. The file has one entry per line, no header, and five fields separated by
-tabs:
+one go. The file has one entry per line, no header, and fields separated by tabs.
+The category can be left out:
 
 ```
-date<TAB>description<TAB>tags<TAB>income<TAB>expense
+date<TAB>description<TAB>tags<TAB>income<TAB>expense<TAB>category
 ```
 
 For example, `loan.tsv`:
@@ -208,8 +252,11 @@ running `fernico rebuild`. `fernico check` reports anything that doesn't add up.
 - There is no quoting or escaping: text fields cannot contain tabs or line
   breaks.
 - Every line is written with all its fields, so empty trailing fields still
-  have their tabs. When reading, missing trailing fields count as empty and
-  blank lines are ignored.
+  have their tabs. The exception is the category, which is left out along with
+  its tab when there is none. When reading, missing trailing fields count as
+  empty and blank lines are ignored.
+- Fields after the known ones, written by a newer version, are ignored. They stay
+  in the files when Fernico rewrites them.
 - Values are written with two decimals, `.` as the separator, and no thousands
   separator or currency symbol: `1234.50`. They are never negative; the column
   they are in gives the direction.
@@ -235,7 +282,7 @@ wallet	Cash
 ### Month files: `YYYY-MM.tsv`
 
 ```
-day<TAB>account<TAB>description<TAB>tags<TAB>income<TAB>expense
+day<TAB>account<TAB>description<TAB>tags<TAB>income<TAB>expense<TAB>category
 ```
 
 | Field | Rules |
@@ -246,6 +293,7 @@ day<TAB>account<TAB>description<TAB>tags<TAB>income<TAB>expense
 | `tags` | Comma-separated, possibly empty. Each tag is trimmed; empty and repeated tags are dropped; case is kept. |
 | `income` | The value if the entry is an income, otherwise empty |
 | `expense` | The value if the entry is an expense, otherwise empty |
+| `category` | Optional: a path with levels separated by `/`, up to 128 characters. No level can be empty. |
 
 Exactly one of `income` and `expense` has a value, greater than zero. Entries
 are sorted by day. Entries on the same day keep the order they were added in.

@@ -1,13 +1,19 @@
 //! Reading and writing Fernico's TSV files.
 //!
-//! Writing is strict (every line has all its fields, values have two decimals); reading is lenient
+//! Writing is strict (every line has all its fields, except that the category is left out when there
+//! is none; values have two decimals); reading is lenient
 //! (blank lines are ignored and missing trailing fields count as empty).
+//!
+//! Lines can have more fields than the ones known here, written by a newer version. They are ignored,
+//! but kept: every change can rewrite any file, and dropping them would lose data.
 
 use std::{collections::BTreeMap, fmt, fmt::Write};
 
 use chrono::Datelike;
 
-use crate::{Account, Amount, Cents, Description, Entry, Kind, Problem, Shortcut, Tags, YearMonth};
+use crate::{
+    Account, Amount, Category, Cents, Description, Entry, Kind, Problem, Shortcut, Tags, YearMonth,
+};
 
 /// The contents of a set of Fernico files, by file name.
 pub type Files = BTreeMap<String, String>;
@@ -15,7 +21,7 @@ pub type Files = BTreeMap<String, String>;
 pub(crate) const ACCOUNTS_FILE: &str = "accounts.tsv";
 const PREVIOUS_BALANCE: &str = "Previous balance";
 const EXTENSION: &str = ".tsv";
-const FIELDS: usize = 6;
+const FIELDS: usize = 7;
 
 /// The files Fernico knows about. Any other file in the data directory is ignored.
 ///
@@ -62,7 +68,11 @@ impl fmt::Display for FileName {
 pub(crate) fn render_accounts<'a>(accounts: impl IntoIterator<Item = &'a Account>) -> String {
     let mut out = String::new();
     for account in accounts {
-        writeln!(out, "{}\t{}", account.shortcut(), account.description()).unwrap();
+        write!(out, "{}\t{}", account.shortcut(), account.description()).unwrap();
+        if !account.extra().is_empty() {
+            write!(out, "\t{}", account.extra()).unwrap();
+        }
+        out.push('\n');
     }
     out
 }
@@ -71,16 +81,19 @@ pub(crate) fn render_accounts<'a>(accounts: impl IntoIterator<Item = &'a Account
 pub(crate) fn parse_accounts(text: &str, file: &str, problems: &mut Vec<Problem>) -> Vec<Account> {
     let mut accounts: Vec<Account> = Vec::new();
     for (number, line) in numbered_lines(text) {
-        let fields: Vec<&str> = line.split('\t').collect();
-        let [shortcut, description] = fields[..] else {
+        if !line.contains('\t') {
             problems.push(Problem::at(
                 file,
                 number,
                 "expected 2 fields: shortcut and description",
             ));
             continue;
-        };
-        match Shortcut::new(shortcut).and_then(|s| Account::new(s, description)) {
+        }
+        let ([shortcut, description], extra) = split_fields(line);
+        let account = Shortcut::new(shortcut)
+            .and_then(|s| Account::new(s, description))
+            .map(|account| account.with_extra(extra));
+        match account {
             Ok(account) if accounts.iter().any(|a| a.shortcut() == account.shortcut()) => problems
                 .push(Problem::at(
                     file,
@@ -114,7 +127,7 @@ pub(crate) fn render_month<'a>(
             Kind::Income => (entry.amount.to_string(), String::new()),
             Kind::Expense => (String::new(), entry.amount.to_string()),
         };
-        writeln!(
+        write!(
             out,
             "{:02}\t{}\t{}\t{}\t{income}\t{expense}",
             entry.date.day(),
@@ -123,6 +136,16 @@ pub(crate) fn render_month<'a>(
             entry.tags,
         )
         .unwrap();
+        match &entry.category {
+            Some(category) => write!(out, "\t{category}").unwrap(),
+            // The extra fields come after the category, so its place is needed.
+            None if !entry.extra.is_empty() => out.push('\t'),
+            None => {}
+        }
+        if !entry.extra.is_empty() {
+            write!(out, "\t{}", entry.extra).unwrap();
+        }
+        out.push('\n');
     }
     out
 }
@@ -145,15 +168,14 @@ pub(crate) fn parse_month(
 ) -> ParsedMonth {
     let mut parsed = ParsedMonth::default();
     for (position, (number, line)) in numbered_lines(text).enumerate() {
-        let result = split_fields::<FIELDS>(line).and_then(|fields| {
-            if !fields[0].is_empty() {
-                parse_entry(&fields, month).map(|entry| parsed.entries.push((number, entry)))
-            } else if position > 0 {
-                Err("only the first line can be the Previous balance line".to_string())
-            } else {
-                parse_previous(&fields).map(|balance| parsed.previous = Some(balance))
-            }
-        });
+        let (fields, extra) = split_fields::<FIELDS>(line);
+        let result = if !fields[0].is_empty() {
+            parse_entry(&fields, extra, month).map(|entry| parsed.entries.push((number, entry)))
+        } else if position > 0 {
+            Err("only the first line can be the Previous balance line".to_string())
+        } else {
+            parse_previous(&fields).map(|balance| parsed.previous = Some(balance))
+        };
         if let Err(message) = result {
             problems.push(Problem::at(file, number, message));
         }
@@ -169,16 +191,13 @@ pub(crate) fn numbered_lines(text: &str) -> impl Iterator<Item = (usize, &str)> 
         .filter(|(_, line)| !line.trim().is_empty())
 }
 
-/// Splits a line into exactly `N` fields; missing trailing fields are empty.
-pub(crate) fn split_fields<const N: usize>(line: &str) -> Result<[&str; N], String> {
-    let mut fields = [""; N];
-    for (index, field) in line.split('\t').enumerate() {
-        if index >= N {
-            return Err(format!("too many fields (expected {N})"));
-        }
-        fields[index] = field;
-    }
-    Ok(fields)
+/// Splits a line into its first `N` fields and the text after them, without trailing tabs.
+/// Missing trailing fields are empty.
+pub(crate) fn split_fields<const N: usize>(line: &str) -> ([&str; N], &str) {
+    let mut parts = line.splitn(N + 1, '\t');
+    let fields = std::array::from_fn(|_| parts.next().unwrap_or_default());
+    let extra = parts.next().unwrap_or_default().trim_end_matches('\t');
+    (fields, extra)
 }
 
 /// The kind and value of an entry, from its income and expense fields: exactly one must be
@@ -196,7 +215,11 @@ pub(crate) fn kind_and_amount(income: &str, expense: &str) -> Result<(Kind, Amou
 }
 
 fn parse_previous(fields: &[&str; FIELDS]) -> Result<Cents, String> {
-    if !fields[1].is_empty() || fields[2] != PREVIOUS_BALANCE || !fields[3].is_empty() {
+    if !fields[1].is_empty()
+        || fields[2] != PREVIOUS_BALANCE
+        || !fields[3].is_empty()
+        || !fields[6].is_empty()
+    {
         return Err("a line without a day must be the Previous balance line".to_string());
     }
     let value = |field: &str| {
@@ -211,7 +234,7 @@ fn parse_previous(fields: &[&str; FIELDS]) -> Result<Cents, String> {
     Ok(value(fields[4])? - value(fields[5])?)
 }
 
-fn parse_entry(fields: &[&str; FIELDS], month: YearMonth) -> Result<Entry, String> {
+fn parse_entry(fields: &[&str; FIELDS], extra: &str, month: YearMonth) -> Result<Entry, String> {
     let day = fields[0];
     let date = Some(day)
         .filter(|d| d.len() <= 2 && d.bytes().all(|b| b.is_ascii_digit()))
@@ -222,6 +245,7 @@ fn parse_entry(fields: &[&str; FIELDS], month: YearMonth) -> Result<Entry, Strin
     let description = Description::new(fields[2]).map_err(|e| e.to_string())?;
     let tags = Tags::parse(fields[3]).map_err(|e| e.to_string())?;
     let (kind, amount) = kind_and_amount(fields[4], fields[5])?;
+    let category = Category::parse_optional(fields[6]).map_err(|e| e.to_string())?;
     Ok(Entry {
         date,
         account,
@@ -229,6 +253,8 @@ fn parse_entry(fields: &[&str; FIELDS], month: YearMonth) -> Result<Entry, Strin
         tags,
         kind,
         amount,
+        category,
+        extra: extra.to_string(),
     })
 }
 
@@ -309,10 +335,11 @@ mod tests {
     fn entries_round_trip() {
         let text = "\t\tPrevious balance\t\t10.00\t\n\
                     01\tbank\tSalary\twork\t3000.00\t\n\
-                    03\twallet\tLunch\tfood,out\t\t25.50\n";
+                    03\twallet\tLunch\tfood,out\t\t25.50\tFood/Eating out\n";
         let (parsed, problems) = parse(text);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(parsed.entries.len(), 2);
+        assert_eq!(parsed.entries[0].1.category, None);
         assert_eq!(parsed.entries[1].0, 3);
         let lunch = &parsed.entries[1].1;
         assert_eq!(lunch.kind, Kind::Expense);
@@ -349,8 +376,8 @@ mod tests {
                     01\tbank\tBoth\t\t1.00\t1.00\n\
                     01\tbank\tNeither\t\t\t\n\
                     01\tbank\tZero\t\t0.00\t\n\
-                    01\tbank\tToo many\t\t1.00\t\textra\n\
                     \t\tPrevious balance\t\t\t\n\
+                    01\tbank\tBad category\t\t1.00\t\tHouse//Repairs\n\
                     01\tbank\tGood\t\t1.00\t\n";
         let (parsed, problems) = parse(text);
         let lines: Vec<_> = problems.iter().map(|p| p.line.unwrap()).collect();
@@ -360,6 +387,26 @@ mod tests {
             problems[0].to_string(),
             "2026-05.tsv:2: invalid day \"32\" for 2026-05"
         );
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored_and_kept() {
+        let text = "\t\tPrevious balance\t\t0.00\t0.00\n\
+                    01\tbank\tSalary\t\t1.00\t\tWork\tnew\t\tfields\n\
+                    02\tbank\tLunch\t\t\t1.00\t\tnew\n";
+        let (parsed, problems) = parse(text);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(parsed.entries[0].1.extra, "new\t\tfields");
+        assert_eq!(parsed.entries[1].1.category, None);
+        let rendered = render_month(Cents::empty(), parsed.entries.iter().map(|(_, e)| e));
+        assert_eq!(rendered, text);
+
+        let mut problems = Vec::new();
+        let text = "bank\tMain\tblue\nwallet\tCash\n";
+        let accounts = parse_accounts(text, ACCOUNTS_FILE, &mut problems);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(accounts[0].description(), "Main");
+        assert_eq!(render_accounts(&accounts), text);
     }
 
     #[test]

@@ -54,6 +54,8 @@ impl FromStr for Shortcut {
 pub struct Account {
     shortcut: Shortcut,
     description: String,
+    /// Fields after the description, kept as they are. See [`Entry::extra`](crate::Entry::extra).
+    extra: String,
 }
 
 impl Account {
@@ -64,7 +66,17 @@ impl Account {
         Ok(Self {
             shortcut,
             description,
+            extra: String::new(),
         })
+    }
+
+    pub(crate) fn with_extra(mut self, extra: &str) -> Self {
+        self.extra = extra.to_string();
+        self
+    }
+
+    pub(crate) fn extra(&self) -> &str {
+        &self.extra
     }
 
     pub fn shortcut(&self) -> &Shortcut {

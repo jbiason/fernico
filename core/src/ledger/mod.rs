@@ -9,10 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{Datelike, NaiveDate};
 
 use crate::{
+    category::Spellings,
     month::{MAX_YEAR, MIN_YEAR},
     tsv::{self, FileName, Files, ACCOUNTS_FILE},
-    Account, Amount, Cents, Description, Entry, Kind, Problem, Shortcut, Tags, ValidationError,
-    YearMonth,
+    Account, Amount, Category, Cents, Description, Entry, Kind, Problem, Report, Shortcut, Tags,
+    ValidationError, YearMonth,
 };
 
 /// A change to the ledger was refused.
@@ -276,6 +277,42 @@ impl Ledger {
             .sum()
     }
 
+    // ----- Categories -----
+
+    /// Every category in use and its parents, by name, with parents before their children.
+    pub fn categories(&self) -> Vec<Category> {
+        self.spellings(None).into_categories()
+    }
+
+    /// The balance of each category from one month to another, both included.
+    pub fn report(&self, scope: &Scope, first: YearMonth, last: YearMonth) -> Report {
+        let months = (first <= last).then(|| self.months.range(first..=last));
+        Report::new(
+            months
+                .into_iter()
+                .flatten()
+                .flat_map(|(_, entries)| entries)
+                .filter(|entry| scope.includes(entry)),
+        )
+    }
+
+    /// How the categories in use are spelled, not counting the entry `except`.
+    fn spellings(&self, except: Option<EntryId>) -> Spellings {
+        let mut spellings = Spellings::default();
+        for (month, entries) in &self.months {
+            for (index, entry) in entries.iter().enumerate() {
+                let id = EntryId {
+                    month: *month,
+                    index,
+                };
+                if let Some(category) = entry.category.as_ref().filter(|_| except != Some(id)) {
+                    spellings.add(category);
+                }
+            }
+        }
+        spellings
+    }
+
     // ----- Accounts -----
 
     pub fn add_account(&mut self, account: Account) -> Result<(), LedgerError> {
@@ -320,9 +357,13 @@ impl Ledger {
 
     // ----- Entries -----
 
-    /// Adds an entry, extending the ledger range and the account's range if needed.
-    pub fn add_entry(&mut self, entry: Entry) -> Result<EntryId, LedgerError> {
+    /// Adds an entry, extending the ledger range and the account's range if needed. Its category
+    /// takes the spelling already in use, if it only differs in case.
+    pub fn add_entry(&mut self, mut entry: Entry) -> Result<EntryId, LedgerError> {
         self.validate(&entry)?;
+        if let Some(category) = entry.category.take() {
+            entry.category = Some(self.spellings(None).apply(category));
+        }
         Ok(self.insert(entry))
     }
 
@@ -339,7 +380,13 @@ impl Ledger {
             self.validate(entry)?;
         }
         let count = entries.len();
-        for entry in entries {
+        let mut spellings = self.spellings(None);
+        for mut entry in entries {
+            if let Some(category) = entry.category.take() {
+                let category = spellings.apply(category);
+                spellings.add(&category);
+                entry.category = Some(category);
+            }
             self.insert(entry);
         }
         Ok(count)
@@ -348,15 +395,21 @@ impl Ledger {
     /// Replaces an entry. `expected` is the entry as the caller last saw it: if the entry at `id`
     /// is no longer that, the edit is refused, because the data changed on disk in the meantime.
     ///
+    /// Fields of the entry that this version does not know ([`Entry::extra`]) are kept.
+    ///
     /// Returns where the entry is now.
     pub fn edit_entry(
         &mut self,
         id: EntryId,
         expected: &Entry,
-        new: Entry,
+        mut new: Entry,
     ) -> Result<EntryId, LedgerError> {
         self.check_expected(id, expected)?;
         self.validate(&new)?;
+        if let Some(category) = new.category.take() {
+            new.category = Some(self.spellings(Some(id)).apply(category));
+        }
+        new.extra = expected.extra.clone();
 
         if expected.month() == new.month() && expected.account == new.account {
             let entries = self.months.get_mut(&id.month).expect("checked");
@@ -411,6 +464,8 @@ impl Ledger {
                 tags: Tags::empty(),
                 kind,
                 amount,
+                category: None,
+                extra: String::new(),
             })
         };
         let expense = entry(from, format!("Transfer to {target}"), Kind::Expense)?;

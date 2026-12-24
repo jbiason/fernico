@@ -24,6 +24,9 @@ pub enum ValidationError {
     #[error("the {field} cannot contain tabs or line breaks")]
     ForbiddenCharacter { field: &'static str },
 
+    #[error("a category cannot have empty levels: use a path such as House/Repairs")]
+    EmptyCategoryLevel,
+
     #[error("{0}")]
     InvalidValue(#[from] ParseCentsError),
 

@@ -2,7 +2,7 @@
 //! `view.rs`; applying the resulting [`Change`] is in `app.rs`.
 
 use chrono::{Datelike, NaiveDate};
-use fernico_core::{Account, Amount, Description, Entry, EntryId, Kind, Shortcut, Tags};
+use fernico_core::{Account, Amount, Category, Description, Entry, EntryId, Kind, Shortcut, Tags};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// A change the TUI asks the data directory to make.
@@ -222,11 +222,83 @@ impl Choice {
     }
 }
 
+/// A category typed as text, with the existing ones as suggestions: `→` at the end of the text
+/// completes it, `↑`/`↓` go through all of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CategoryField {
+    pub text: TextField,
+    /// Existing categories, by name.
+    options: Vec<String>,
+}
+
+impl CategoryField {
+    fn new(categories: &[Category], current: Option<&Category>) -> Self {
+        Self {
+            text: TextField::new(&current.map(Category::to_string).unwrap_or_default()),
+            options: categories.iter().map(Category::to_string).collect(),
+        }
+    }
+
+    fn key(path: &str) -> Vec<String> {
+        path.split('/')
+            .map(|level| level.trim().to_lowercase())
+            .collect()
+    }
+
+    /// The first category that starts with the text, when the cursor is at its end.
+    fn suggestion(&self) -> Option<&str> {
+        let typed = self.text.text.to_lowercase();
+        if typed.trim().is_empty() || self.text.cursor < self.text.text.chars().count() {
+            return None;
+        }
+        self.options
+            .iter()
+            .find(|option| {
+                let option = option.to_lowercase();
+                option.starts_with(&typed) && option != typed
+            })
+            .map(String::as_str)
+    }
+
+    /// What the suggestion adds after the text.
+    pub fn completion(&self) -> Option<String> {
+        let typed = self.text.text.chars().count();
+        self.suggestion()
+            .map(|option| option.chars().skip(typed).collect())
+    }
+
+    fn handle(&mut self, key: KeyEvent) {
+        let current = Self::key(&self.text.text);
+        let new = match key.code {
+            KeyCode::Right | KeyCode::End => self.suggestion().map(str::to_string),
+            KeyCode::Down => self
+                .options
+                .iter()
+                .find(|option| Self::key(option) > current)
+                .cloned(),
+            // Before the first category there is no category.
+            KeyCode::Up => Some(
+                self.options
+                    .iter()
+                    .rfind(|option| Self::key(option) < current)
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            _ => None,
+        };
+        match new {
+            Some(text) => self.text = TextField::new(&text),
+            None => self.text.handle(key),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
     Date(DateField),
     Choice(Choice),
     Text(TextField),
+    Category(CategoryField),
     /// Expense or income, switched with `←`/`→` or Space.
     Kind(Kind),
     /// Shown but not editable.
@@ -249,6 +321,7 @@ impl Field {
             Input::Date(date) => date.handle(key),
             Input::Choice(choice) => choice.handle(key),
             Input::Text(text) => text.handle(key),
+            Input::Category(category) => category.handle(key),
             Input::Kind(kind) => {
                 if matches!(
                     key.code,
@@ -318,9 +391,10 @@ pub struct Form {
 const DATE: usize = 0;
 const ACCOUNT: usize = 1;
 const DESCRIPTION: usize = 2;
-const TAGS: usize = 3;
-const VALUE: usize = 4;
-const KIND: usize = 5;
+const CATEGORY: usize = 3;
+const TAGS: usize = 4;
+const VALUE: usize = 5;
+const KIND: usize = 6;
 const TRANSFER_FROM: usize = 1;
 const TRANSFER_TO: usize = 2;
 const TRANSFER_VALUE: usize = 3;
@@ -351,6 +425,7 @@ impl Form {
     fn entry_fields(
         date: NaiveDate,
         accounts: &[Account],
+        categories: &[Category],
         account: Option<&Shortcut>,
         entry: Option<&Entry>,
     ) -> Vec<Field> {
@@ -362,29 +437,52 @@ impl Form {
                 "Description",
                 text(entry.map(|e| e.description.to_string())),
             ),
+            Field::new(
+                "Category",
+                Input::Category(CategoryField::new(
+                    categories,
+                    entry.and_then(|e| e.category.as_ref()),
+                )),
+            ),
             Field::new("Tags", text(entry.map(|e| e.tags.to_string()))),
             Field::new("Value", text(entry.map(|e| e.amount.to_string()))),
             Field::new("Type", Input::Kind(entry.map_or(Kind::Expense, |e| e.kind))),
         ]
     }
 
-    pub fn new_entry(date: NaiveDate, accounts: &[Account], account: Option<&Shortcut>) -> Self {
+    pub fn new_entry(
+        date: NaiveDate,
+        accounts: &[Account],
+        categories: &[Category],
+        account: Option<&Shortcut>,
+    ) -> Self {
         Self::new(
             "New entry",
             Purpose::NewEntry,
-            Self::entry_fields(date, accounts, account, None),
+            Self::entry_fields(date, accounts, categories, account, None),
             vec![Button::Submit("Add"), Button::Cancel],
         )
     }
 
-    pub fn edit_entry(id: EntryId, entry: &Entry, accounts: &[Account]) -> Self {
+    pub fn edit_entry(
+        id: EntryId,
+        entry: &Entry,
+        accounts: &[Account],
+        categories: &[Category],
+    ) -> Self {
         Self::new(
             "Edit entry",
             Purpose::EditEntry {
                 id,
                 original: entry.clone(),
             },
-            Self::entry_fields(entry.date, accounts, Some(&entry.account), Some(entry)),
+            Self::entry_fields(
+                entry.date,
+                accounts,
+                categories,
+                Some(&entry.account),
+                Some(entry),
+            ),
             vec![Button::Submit("Save"), Button::Delete, Button::Cancel],
         )
     }
@@ -530,6 +628,7 @@ impl Form {
     fn text(&self, index: usize) -> &str {
         match &self.fields[index].input {
             Input::Text(text) => &text.text,
+            Input::Category(category) => &category.text.text,
             Input::Fixed(text) => text,
             _ => "",
         }
@@ -570,6 +669,8 @@ impl Form {
                 let Input::Kind(kind) = self.fields[KIND].input else {
                     unreachable!("the type field")
                 };
+                let category =
+                    Category::parse_optional(self.text(CATEGORY)).map_err(at(CATEGORY))?;
                 let entry = Entry {
                     date: self.date(DATE)?,
                     account: self.choice(ACCOUNT).clone(),
@@ -578,6 +679,8 @@ impl Form {
                     tags: Tags::parse(self.text(TAGS)).map_err(at(TAGS))?,
                     kind,
                     amount: self.amount(VALUE)?,
+                    category,
+                    extra: String::new(),
                 };
                 Ok(match &self.purpose {
                     Purpose::EditEntry { id, original } => Change::Edit {
@@ -750,13 +853,15 @@ mod tests {
 
     #[test]
     fn a_new_entry_form_builds_an_add() {
-        let mut form = Form::new_entry(date("2026-05-03"), &accounts(), Some(&sc("wallet")));
+        let mut form = Form::new_entry(date("2026-05-03"), &accounts(), &[], Some(&sc("wallet")));
         assert_eq!(form.focused_field(), Some(DATE));
         form.handle(key(KeyCode::Tab));
         form.handle(key(KeyCode::Up));
         assert_eq!(form.chosen_account(), Some(&sc("bank")));
         form.handle(key(KeyCode::Enter));
         type_text(&mut form, "Lunch");
+        form.handle(key(KeyCode::Tab));
+        type_text(&mut form, "Food/Out");
         form.handle(key(KeyCode::Tab));
         type_text(&mut form, "food, out");
         form.handle(key(KeyCode::Tab));
@@ -770,6 +875,7 @@ mod tests {
 
         let mut expected = entry("2026-05-03", "bank", "Lunch", Kind::Expense, "25.50");
         expected.tags = Tags::parse("food,out").unwrap();
+        expected.category = Some(Category::parse("Food/Out").unwrap());
         assert_eq!(form.change(), Some(Change::Add(expected)));
     }
 
@@ -777,7 +883,7 @@ mod tests {
     fn typing_a_letter_jumps_to_an_account() {
         let accounts = ["bank", "card", "cash", "wallet"]
             .map(|shortcut| Account::new(sc(shortcut), "An account").unwrap());
-        let mut form = Form::new_entry(date("2026-05-03"), &accounts, None);
+        let mut form = Form::new_entry(date("2026-05-03"), &accounts, &[], None);
         form.focus = ACCOUNT;
         for (letter, expected) in [
             ('w', "wallet"),
@@ -797,8 +903,57 @@ mod tests {
     }
 
     #[test]
+    fn categories_are_suggested() {
+        let options = ["Food", "House", "House/Cleaning", "House/Repairs"]
+            .map(|c| Category::parse(c).unwrap());
+        let mut field = CategoryField::new(&options, None);
+        assert_eq!(field.completion(), None);
+        let press = |field: &mut CategoryField, code| field.handle(key(code));
+
+        press(&mut field, KeyCode::Char('h'));
+        assert_eq!(field.completion().as_deref(), Some("ouse"));
+        press(&mut field, KeyCode::Right);
+        assert_eq!(field.text, TextField::new("House"));
+        for c in "/r".chars() {
+            press(&mut field, KeyCode::Char(c));
+        }
+        assert_eq!(field.completion().as_deref(), Some("epairs"));
+        // Not in the middle of the text, where → moves the cursor.
+        press(&mut field, KeyCode::Left);
+        assert_eq!(field.completion(), None);
+        press(&mut field, KeyCode::Right);
+        assert_eq!(field.text.text, "House/r");
+        press(&mut field, KeyCode::Right);
+        assert_eq!(field.text.text, "House/Repairs");
+        assert_eq!(field.completion(), None);
+
+        // Up and down go through all of them, and past the first to none.
+        press(&mut field, KeyCode::Down);
+        assert_eq!(field.text.text, "House/Repairs");
+        for expected in ["House/Cleaning", "House", "Food", "", ""] {
+            press(&mut field, KeyCode::Up);
+            assert_eq!(field.text.text, expected);
+        }
+        press(&mut field, KeyCode::Down);
+        assert_eq!(field.text.text, "Food");
+    }
+
+    #[test]
+    fn invalid_categories_are_marked() {
+        let mut form = Form::new_entry(date("2026-05-03"), &accounts(), &[], None);
+        form.focus = DESCRIPTION;
+        type_text(&mut form, "Tap");
+        form.focus = CATEGORY;
+        type_text(&mut form, "House//Repairs");
+        form.focus = VALUE;
+        type_text(&mut form, "40");
+        assert_eq!(form.change(), None);
+        assert_eq!(form.focused_field(), Some(CATEGORY));
+    }
+
+    #[test]
     fn invalid_fields_are_marked() {
-        let mut form = Form::new_entry(date("2026-05-03"), &accounts(), None);
+        let mut form = Form::new_entry(date("2026-05-03"), &accounts(), &[], None);
         form.focus = VALUE;
         type_text(&mut form, "1.234");
         assert_eq!(form.change(), None);
@@ -830,7 +985,7 @@ mod tests {
             month: original.month(),
             index: 3,
         };
-        let mut form = Form::edit_entry(id, &original, &accounts());
+        let mut form = Form::edit_entry(id, &original, &accounts(), &[]);
         assert_eq!(
             form.buttons,
             [Button::Submit("Save"), Button::Delete, Button::Cancel]

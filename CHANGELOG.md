@@ -2,10 +2,22 @@
 
 ## Unreleased
 
+- Entries can have a category, a path such as `House/Repairs`: `--category` in
+  `credit` and `debit`, a field in the TUI forms, and an optional last field in
+  import files. Categories don't need to be created first.
+- `fernico report`, and `g` in the TUI, show the balance of each category as a
+  tree.
+- The category is a new last field in the data files, written only for entries
+  that have one. **Fernico 0.2.1 and earlier cannot read files with
+  categories.**
 - Accounts are always sorted by shortcut, in the TUI, in `account ls` and in
   `accounts.tsv`. An existing `accounts.tsv` is sorted on the next change.
 - In the account fields of the TUI forms, typing a letter goes to the first
   account whose shortcut starts with it.
+
+- Lines with more fields than Fernico knows are no longer refused. The extra
+  fields are ignored, and kept when the files are rewritten, so data written by
+  later versions can be read and changed without losing anything.
 
 ## 0.2.1
 

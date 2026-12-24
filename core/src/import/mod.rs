@@ -1,16 +1,17 @@
 //! Import files: a list of entries for one account, such as a loan's payment schedule (PRD §9.4).
 //!
-//! Each line is `date<TAB>description<TAB>tags<TAB>income<TAB>expense`, with the date as
-//! `YYYY-MM-DD`. There is no header, and blank lines are ignored.
+//! Each line is `date<TAB>description<TAB>tags<TAB>income<TAB>expense<TAB>category`, with the date
+//! as `YYYY-MM-DD`. The category, and the tab before it, can be left out, and any
+//! fields after it are ignored. There is no header, and blank lines are ignored.
 
 use chrono::{Datelike, NaiveDate};
 
 use crate::{
     month::{MAX_YEAR, MIN_YEAR},
-    tsv, Description, Entry, Problem, Shortcut, Tags,
+    tsv, Category, Description, Entry, Problem, Shortcut, Tags,
 };
 
-const FIELDS: usize = 5;
+const FIELDS: usize = 6;
 
 /// Parses an import file into entries for `account`, in file order.
 ///
@@ -24,7 +25,8 @@ pub fn parse_import(
     let mut entries = Vec::new();
     let mut problems = Vec::new();
     for (number, line) in tsv::numbered_lines(text) {
-        match tsv::split_fields::<FIELDS>(line).and_then(|fields| parse_line(&fields, account)) {
+        let (fields, _) = tsv::split_fields::<FIELDS>(line);
+        match parse_line(&fields, account) {
             Ok(entry) => entries.push(entry),
             Err(message) => problems.push(Problem::at(file, number, message)),
         }
@@ -37,7 +39,7 @@ pub fn parse_import(
 }
 
 fn parse_line(fields: &[&str; FIELDS], account: &Shortcut) -> Result<Entry, String> {
-    let [date, description, tags, income, expense] = *fields;
+    let [date, description, tags, income, expense, category] = *fields;
     let date = date
         .parse::<NaiveDate>()
         .map_err(|_| format!("invalid date {date:?}: expected YYYY-MM-DD"))?;
@@ -49,6 +51,7 @@ fn parse_line(fields: &[&str; FIELDS], account: &Shortcut) -> Result<Entry, Stri
     let description = Description::new(description).map_err(|e| e.to_string())?;
     let tags = Tags::parse(tags).map_err(|e| e.to_string())?;
     let (kind, amount) = tsv::kind_and_amount(income, expense)?;
+    let category = Category::parse_optional(category).map_err(|e| e.to_string())?;
     Ok(Entry {
         date,
         account: account.clone(),
@@ -56,6 +59,8 @@ fn parse_line(fields: &[&str; FIELDS], account: &Shortcut) -> Result<Entry, Stri
         tags,
         kind,
         amount,
+        category,
+        extra: String::new(),
     })
 }
 
@@ -73,13 +78,18 @@ mod tests {
         let text = "2027-02-10\tCar loan 2/24\tloan\t\t350.00\n\
                     \n\
                     2027-01-10\tCar loan 1/24\tloan,car\t\t350\r\n\
-                    2026-12-20\tLoan\t\t8400,00\t\n";
+                    2026-12-20\tLoan\t\t8400,00\t\tVehicle/Loan\n";
         let entries = parse_import(text, &loan(), "loan.tsv").unwrap();
         let dates: Vec<String> = entries.iter().map(|e| e.date.to_string()).collect();
         assert_eq!(dates, ["2027-02-10", "2027-01-10", "2026-12-20"]);
         assert_eq!(entries[1].tags.to_string(), "loan,car");
         assert_eq!(entries[1].signed(), Cents::from(-35000));
         assert_eq!(entries[2].kind, Kind::Income);
+        assert_eq!(entries[1].category, None);
+        assert_eq!(
+            entries[2].category,
+            Some(Category::parse("Vehicle/Loan").unwrap())
+        );
         assert!(entries.iter().all(|e| e.account == loan()));
     }
 
@@ -92,7 +102,7 @@ mod tests {
                     2027-04-10\t\t\t\t1.00\n\
                     2027-05-10\tBoth\t\t1.00\t1.00\n\
                     2027-06-10\tZero\t\t\t0\n\
-                    2027-07-10\tToo many\t\t\t1.00\textra\n\
+                    2027-07-10\tMore fields\t\t\t1.00\tFun\textra\n\
                     bank\t2027-08-10\tAccount column\t\t\t1.00\n";
         let problems = parse_import(text, &loan(), "loan.tsv").unwrap_err();
         let found: Vec<String> = problems.iter().map(|p| p.to_string()).collect();
@@ -105,8 +115,7 @@ mod tests {
                 "loan.tsv:5: the description cannot be empty",
                 "loan.tsv:6: an entry must have exactly one of income or expense",
                 "loan.tsv:7: invalid value \"0\": the value must be greater than zero",
-                "loan.tsv:8: too many fields (expected 5)",
-                "loan.tsv:9: too many fields (expected 5)",
+                "loan.tsv:9: invalid date \"bank\": expected YYYY-MM-DD",
             ]
         );
     }

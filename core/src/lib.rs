@@ -5,24 +5,28 @@
 //! checks that a set of files is consistent.
 
 mod account;
+mod category;
 mod cents;
 mod entry;
 mod import;
 mod ledger;
 mod month;
 mod problem;
+mod report;
 mod store;
 mod tsv;
 mod validation;
 mod verify;
 
 pub use account::{Account, Shortcut};
+pub use category::Category;
 pub use cents::{Cents, ParseCentsError};
 pub use entry::{Amount, Description, Entry, Kind, Tags};
 pub use import::parse_import;
 pub use ledger::{EntryId, Ledger, LedgerError, Scope, Usage};
 pub use month::{ParseYearMonthError, YearMonth};
 pub use problem::Problem;
+pub use report::{Report, ReportRow, RowKind};
 pub use store::{Changes, DataDir, Lock, StoreError};
 pub use tsv::{FileName, Files};
 pub use validation::ValidationError;

@@ -4,7 +4,7 @@ use std::{fmt, str::FromStr};
 
 use chrono::NaiveDate;
 
-use crate::{validation, Cents, Shortcut, ValidationError, YearMonth};
+use crate::{validation, Category, Cents, Shortcut, ValidationError, YearMonth};
 
 /// The description of an entry: 1 to 128 characters, without tabs or line breaks.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -116,6 +116,10 @@ pub struct Entry {
     pub tags: Tags,
     pub kind: Kind,
     pub amount: Amount,
+    pub category: Option<Category>,
+    /// Fields after the ones Fernico knows, as they are in the file: written by a newer version,
+    /// ignored here, and kept when the file is rewritten. Empty for new entries.
+    pub extra: String,
 }
 
 impl Entry {

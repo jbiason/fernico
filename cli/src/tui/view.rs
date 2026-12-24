@@ -1,6 +1,6 @@
 //! Drawing the TUI (PRD §8.2–§8.8): borderless, one accent colour, dimmed secondary text.
 
-use fernico_core::{Cents, Entry, Kind, Scope, YearMonth};
+use fernico_core::{Cents, Entry, Kind, RowKind, Scope, YearMonth};
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     text::{Line, Span},
@@ -70,6 +70,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     match &app.screen {
         Screen::Failed(error) => draw_failure(frame, area, theme, error),
         Screen::Ledger(_) if app.accounts.is_some() => draw_accounts(frame, area, app),
+        Screen::Ledger(_) if app.report.is_some() => draw_report(frame, area, app),
         Screen::Ledger(_) => draw_ledger(frame, area, app),
     }
 
@@ -204,6 +205,43 @@ impl Columns {
     }
 }
 
+/// The neighbouring months, when there are any.
+fn draw_months(frame: &mut Frame, area: Rect, theme: Theme, view: &View) {
+    if let Some(month) = view.previous_month() {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                format!("‹ {}", short_month_name(month)),
+                theme.dim(),
+            )),
+            area,
+        );
+    }
+    if let Some(month) = view.next_month() {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                format!("{} ›", short_month_name(month)),
+                theme.dim(),
+            ))
+            .right_aligned(),
+            area,
+        );
+    }
+}
+
+fn scope_name(view: &View) -> String {
+    match &view.scope {
+        Scope::General => "General".to_string(),
+        Scope::Account(shortcut) => {
+            let description = view
+                .ledger
+                .account(shortcut)
+                .map(|account| account.description())
+                .unwrap_or_default();
+            format!("{description} ({shortcut})")
+        }
+    }
+}
+
 fn draw_ledger(frame: &mut Frame, area: Rect, app: &mut App) {
     let theme = app.theme;
     let Screen::Ledger(view) = &app.screen else {
@@ -227,22 +265,11 @@ fn draw_ledger(frame: &mut Frame, area: Rect, app: &mut App) {
         .areas(area);
 
     // Title, and the total balance on the right.
-    let scope_name = match &view.scope {
-        Scope::General => "General".to_string(),
-        Scope::Account(shortcut) => {
-            let description = view
-                .ledger
-                .account(shortcut)
-                .map(|account| account.description())
-                .unwrap_or_default();
-            format!("{description} ({shortcut})")
-        }
-    };
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(month_name(view.month), theme.bold()),
             Span::raw(" · "),
-            Span::styled(scope_name, theme.accent()),
+            Span::styled(scope_name(view), theme.accent()),
         ])),
         padded(title),
     );
@@ -368,25 +395,7 @@ fn draw_ledger(frame: &mut Frame, area: Rect, app: &mut App) {
     let Screen::Ledger(view) = &app.screen else {
         return;
     };
-    if let Some(month) = view.previous_month() {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                format!("‹ {}", short_month_name(month)),
-                theme.dim(),
-            )),
-            padded(months),
-        );
-    }
-    if let Some(month) = view.next_month() {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                format!("{} ›", short_month_name(month)),
-                theme.dim(),
-            ))
-            .right_aligned(),
-            padded(months),
-        );
-    }
+    draw_months(frame, padded(months), theme, view);
     frame.render_widget(
         key_hints(
             theme,
@@ -394,7 +403,7 @@ fn draw_ledger(frame: &mut Frame, area: Rect, app: &mut App) {
                 ("←→", "month"),
                 ("c", "account"),
                 ("n", "new"),
-                ("e", "edit"),
+                ("g", "report"),
                 ("t", "transfer"),
                 ("a", "accounts"),
                 ("?", "help"),
@@ -426,6 +435,134 @@ fn draw_banner(frame: &mut Frame, area: Rect, app: &App, view: &View) {
         return;
     };
     frame.render_widget(Paragraph::new(Line::from(text)), area);
+}
+
+/// The category report: a tree with one balance per line.
+fn draw_report(frame: &mut Frame, area: Rect, app: &mut App) {
+    let theme = app.theme;
+    let [title, banner, header, rule_top, list, rule_bottom, total, _, months, keys] =
+        Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+    let (Screen::Ledger(view), Some(screen)) = (&app.screen, &app.report) else {
+        return;
+    };
+    let (report, rows) = screen.contents(view);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("Categories", theme.bold()),
+            Span::raw(" · "),
+            Span::styled(month_name(view.month), theme.bold()),
+            Span::raw(" · "),
+            Span::styled(scope_name(view), theme.accent()),
+        ])),
+        padded(title),
+    );
+    draw_banner(frame, padded(banner), app, view);
+
+    let amount = rows
+        .iter()
+        .map(|row| row.balance)
+        .chain([report.total()])
+        .map(|balance| balance.grouped().len())
+        .chain(["Balance".len()])
+        .max()
+        .unwrap_or(0) as u16;
+    let width = area.width.saturating_sub(GUTTER + SPACING + amount) as usize;
+    let table = |rows: Vec<Row<'static>>| {
+        Table::new(rows, [Constraint::Fill(1), Constraint::Length(amount)])
+            .column_spacing(SPACING)
+            .highlight_symbol(MARKER)
+            .highlight_spacing(HighlightSpacing::Always)
+    };
+    let line = |label: Line<'static>, balance: Line<'static>| {
+        Row::new([Cell::from(label), Cell::from(balance.right_aligned())])
+    };
+    frame.render_widget(
+        table(vec![line(
+            Line::styled("Category", theme.accent()),
+            Line::styled("Balance", theme.accent()),
+        )]),
+        header,
+    );
+    for rule in [rule_top, rule_bottom] {
+        frame.render_widget(
+            Paragraph::new("─".repeat(padded(rule).width as usize)).style(theme.rule()),
+            padded(rule),
+        );
+    }
+    frame.render_widget(
+        table(vec![line(
+            Line::styled("Total", theme.dim()),
+            Line::from(balance_span(theme, report.total())),
+        )]),
+        total,
+    );
+
+    if rows.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Span::styled("No entries.", theme.dim())),
+            padded(list),
+        );
+    } else {
+        let table_rows = rows
+            .iter()
+            .map(|row| {
+                let (marker, style) = match &row.kind {
+                    RowKind::Category {
+                        key,
+                        has_children: true,
+                        ..
+                    } if screen.is_collapsed(key) => ("▸ ", Default::default()),
+                    RowKind::Category {
+                        has_children: true, ..
+                    } => ("▾ ", Default::default()),
+                    RowKind::Category { .. } => ("  ", Default::default()),
+                    RowKind::NoSubcategory | RowKind::Uncategorized => ("  ", theme.dim()),
+                };
+                let label = format!("{}{marker}{}", "  ".repeat(row.depth), row.label());
+                line(
+                    Line::styled(truncate(&label, width), style),
+                    Line::from(balance_span(theme, row.balance)),
+                )
+            })
+            .collect();
+        let table = table(table_rows).row_highlight_style(theme.selected());
+        if let Some(screen) = &mut app.report {
+            frame.render_stateful_widget(table, list, &mut screen.table);
+        }
+    }
+    app.page = list.height as usize;
+
+    let Screen::Ledger(view) = &app.screen else {
+        return;
+    };
+    draw_months(frame, padded(months), theme, view);
+    frame.render_widget(
+        key_hints(
+            theme,
+            &[
+                ("←→", "month"),
+                ("c", "account"),
+                ("space", "collapse"),
+                ("esc", "back"),
+                ("?", "help"),
+                ("q", "quit"),
+            ],
+        ),
+        padded(keys),
+    );
 }
 
 /// The Accounts screen (PRD §8.7).
@@ -621,7 +758,7 @@ fn draw_scope_picker(frame: &mut Frame, app: &App, highlighted: usize) {
 }
 
 fn draw_help(frame: &mut Frame, theme: Theme) {
-    const KEYS: [(&str, &str); 15] = [
+    const KEYS: [(&str, &str); 17] = [
         ("← →", "previous / next month"),
         ("↑ ↓", "select an entry"),
         ("PgUp PgDn", "move a page"),
@@ -632,6 +769,7 @@ fn draw_help(frame: &mut Frame, theme: Theme) {
         ("d", "delete the selected entry"),
         ("t", "transfer between accounts"),
         ("a", "accounts"),
+        ("g", "category report; Space or Enter collapses a category"),
         ("r", "reload the files from disk"),
         ("?", "show this help"),
         ("q Esc", "quit"),
@@ -640,6 +778,10 @@ fn draw_help(frame: &mut Frame, theme: Theme) {
             "In forms: Tab and Shift+Tab move, Enter on a button, Esc cancels.",
         ),
         ("", "In an account field, a letter goes to the first match."),
+        (
+            "",
+            "In a category field, → completes and ↑ ↓ go through them.",
+        ),
     ];
     let inner = popup(frame, theme, "Keys", 72, KEYS.len() as u16 + 4);
     let lines: Vec<Line> = KEYS
@@ -746,6 +888,20 @@ fn draw_form(frame: &mut Frame, theme: Theme, form: &Form) {
                 spans.push(Span::raw(shown));
                 if focused {
                     // This field goes on the next line to be added.
+                    cursor = Some((lines.len(), text.cursor - start));
+                }
+            }
+            Input::Category(category) => {
+                let text = &category.text;
+                let start = text.cursor.saturating_sub(value_width - 1);
+                let shown: String = text.text.chars().skip(start).take(value_width).collect();
+                let left = value_width - shown.chars().count();
+                spans.push(Span::raw(shown));
+                if focused {
+                    if let Some(completion) = category.completion() {
+                        let completion: String = completion.chars().take(left).collect();
+                        spans.push(Span::styled(completion, theme.dim()));
+                    }
                     cursor = Some((lines.len(), text.cursor - start));
                 }
             }
@@ -894,7 +1050,7 @@ mod tests {
             " ".repeat(80),
             "  ‹ Apr 2026                                                                    "
                 .to_string(),
-            "  ←→ month  c account  n new  e edit  t transfer  a accounts  ? help  q quit    "
+            "  ←→ month  c account  n new  g report  t transfer  a accounts  ? help  q quit  "
                 .to_string(),
         ]);
         assert_eq!(render(&mut app, 80, 24), expected);
@@ -1176,13 +1332,14 @@ mod tests {
         }
         let lines = render(&mut app, 80, 24);
         assert_eq!(
-            popup_lines(&lines, 6..17, 60),
+            popup_lines(&lines, 6..18, 60),
             [
                 "╭─ New entry ──────────────────────────────────────────────╮",
                 "│                                                          │",
                 "│  Date         2026-05-10                                 │",
                 "│  Account      bank ▾  Main bank account                  │",
                 "│  Description  Lunch                                      │",
+                "│  Category                                                │",
                 "│  Tags                                                    │",
                 "│  Value                                                   │",
                 "│  Type         ● Expense   ○ Income                       │",
@@ -1204,11 +1361,11 @@ mod tests {
         assert_eq!(cell_style(&mut app, x, y).fg, Some(Color::LightBlue));
         let (x, y) = find(&mut app, "Tags");
         assert_ne!(cell_style(&mut app, x, y).fg, Some(Color::LightBlue));
-        for _ in 0..4 {
+        for _ in 0..5 {
             app.handle(key(KeyCode::Tab));
         }
         let lines = render(&mut app, 80, 24);
-        assert!(lines[15].contains("[ Add ]   Cancel"), "{}", lines[15]);
+        assert!(lines[16].contains("[ Add ]   Cancel"), "{}", lines[16]);
         let (x, y) = find(&mut app, "[ Add ]");
         assert_eq!(cell_style(&mut app, x, y).bg, Some(Color::Gray));
     }
@@ -1217,17 +1374,17 @@ mod tests {
     fn form_errors_are_shown_under_the_field() {
         let mut app = app_with(example(), "2026-05-10");
         app.handle(key(KeyCode::Char('n')));
-        for _ in 0..6 {
+        for _ in 0..7 {
             app.handle(key(KeyCode::Tab));
         }
         app.handle(key(KeyCode::Enter));
         let lines = render(&mut app, 80, 24);
         let (x, y) = find(&mut app, "the description cannot be empty");
-        assert_eq!(y, 11, "{}", lines.join("\n"));
+        assert_eq!(y, 10, "{}", lines.join("\n"));
         assert_eq!(x, 10 + 1 + 15);
         assert_eq!(cell_style(&mut app, x, y).fg, Some(Color::Red));
-        assert!(lines[10].contains("Description"));
-        assert!(lines[12].contains("Tags"));
+        assert!(lines[9].contains("Description"));
+        assert!(lines[11].contains("Category"));
     }
 
     #[test]
@@ -1332,7 +1489,7 @@ mod tests {
         let mut app = app_with(example(), "2026-05-10");
         app.handle(key(KeyCode::Char('?')));
         let lines = render(&mut app, 80, 24);
-        let popup = popup_lines(&lines, 2..21, 72);
+        let popup = popup_lines(&lines, 1..22, 72);
         assert_eq!(popup[0], format!("╭─ Keys {}╮", "─".repeat(63)));
         for expected in [
             "│  n          new entry",
@@ -1349,6 +1506,69 @@ mod tests {
                 popup.join("\n")
             );
         }
-        assert_eq!(popup[18], format!("╰{}╯", "─".repeat(70)));
+        assert_eq!(popup[20], format!("╰{}╯", "─".repeat(70)));
+    }
+
+    #[test]
+    fn the_report_is_a_tree() {
+        let mut ledger = example();
+        for (category, value) in [
+            ("House/Repairs", "40"),
+            ("House/Cleaning", "60"),
+            ("House", "15"),
+        ] {
+            let mut entry = entry("2026-05-04", "bank", "Thing", Kind::Expense, value);
+            entry.category = Some(category.parse().unwrap());
+            ledger.add_entry(entry).unwrap();
+        }
+        let mut app = app_with(ledger, "2026-05-10");
+        app.handle(key(KeyCode::Char('g')));
+        let lines = render(&mut app, 80, 24);
+        let line = |label: &str, value: &str| {
+            let gap = 78 - label.chars().count() - value.len();
+            format!("{label}{}{value}  ", " ".repeat(gap))
+        };
+        assert_eq!(lines[0].trim_end(), "  Categories · May 2026 · General");
+        assert_eq!(lines[2], line("  Category", "Balance"));
+        assert_eq!(
+            lines[4..10],
+            [
+                line("> ▾ House", "-115.00"),
+                line("      Cleaning", "-60.00"),
+                line("      Repairs", "-40.00"),
+                line("      (no subcategory)", "-15.00"),
+                line("    (uncategorized)", "2,974.50"),
+                " ".repeat(80),
+            ]
+        );
+        assert_eq!(lines[20], line("  Total", "2,859.50"));
+        assert!(lines[22].contains("‹ Apr 2026"));
+
+        app.handle(key(KeyCode::Char(' ')));
+        let lines = render(&mut app, 80, 24);
+        assert_eq!(lines[4], line("> ▸ House", "-115.00"));
+        assert_eq!(lines[5], line("    (uncategorized)", "2,974.50"));
+    }
+
+    #[test]
+    fn category_suggestions_are_shown_after_the_text() {
+        let mut ledger = example();
+        let mut tap = entry("2026-05-04", "bank", "Tap", Kind::Expense, "40");
+        tap.category = Some("House/Repairs".parse().unwrap());
+        ledger.add_entry(tap).unwrap();
+        let mut app = app_with(ledger, "2026-05-10");
+        app.handle(key(KeyCode::Char('n')));
+        for _ in 0..3 {
+            app.handle(key(KeyCode::Tab));
+        }
+        for c in "house/".chars() {
+            app.handle(key(KeyCode::Char(c)));
+        }
+        let (x, y) = find(&mut app, "house/Repairs");
+        assert!(cell_style(&mut app, x + 6, y)
+            .add_modifier
+            .contains(Modifier::DIM));
+        app.handle(key(KeyCode::Right));
+        find(&mut app, "House/Repairs");
     }
 }

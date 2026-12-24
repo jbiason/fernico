@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use fernico_core::{
-    verify, Account, Cents, EntryId, Files, Kind, Ledger, LedgerError, Scope, Usage,
+    verify, Account, Category, Cents, EntryId, Files, Kind, Ledger, LedgerError, Scope, Usage,
     ValidationError,
 };
 
@@ -844,4 +844,133 @@ fn accounts_are_sorted_by_shortcut() {
         file(&ledger, "accounts.tsv"),
         "bank\tMain bank account\ncard\tCredit card\nwallet\tCash\n"
     );
+}
+
+fn categorised(mut entry: fernico_core::Entry, category: &str) -> fernico_core::Entry {
+    entry.category = Some(Category::parse(category).unwrap());
+    entry
+}
+
+#[test]
+fn reports_add_up_over_the_tree() {
+    let mut ledger = ledger();
+    for entry in [
+        categorised(expense("2026-05-01", "bank", "Tap", "40"), "House/Repairs"),
+        // Only the case differs: the existing spelling is used.
+        categorised(
+            expense("2026-05-02", "wallet", "Soap", "60"),
+            "house/Cleaning",
+        ),
+        categorised(expense("2026-05-03", "bank", "Lamp", "15"), "HOUSE"),
+        categorised(
+            expense("2026-05-03", "bank", "Tyre", "20"),
+            "Vehicle/Repairs",
+        ),
+        categorised(
+            income("2026-06-01", "bank", "Tap refund", "10"),
+            "House/Repairs",
+        ),
+        expense("2026-05-04", "wallet", "Lunch", "25.50"),
+    ] {
+        ledger.add_entry(entry).unwrap();
+    }
+    ledger
+        .transfer(date("2026-05-05"), &sc("bank"), &sc("wallet"), amount("7"))
+        .unwrap();
+    assert_consistent(&ledger);
+    let names: Vec<String> = ledger.categories().iter().map(|c| c.to_string()).collect();
+    assert_eq!(
+        names,
+        [
+            "House",
+            "House/Cleaning",
+            "House/Repairs",
+            "Vehicle",
+            "Vehicle/Repairs"
+        ]
+    );
+
+    let lines = |scope: &Scope, first, last, closed: &str| -> Vec<String> {
+        ledger
+            .report(scope, ym(first), ym(last))
+            .rows(|key| key == closed)
+            .iter()
+            .map(|r| format!("{}{} {}", " ".repeat(r.depth), r.label(), r.balance))
+            .collect()
+    };
+    assert_eq!(
+        lines(&Scope::General, "2026-05", "2026-05", ""),
+        [
+            "House -115.00",
+            " Cleaning -60.00",
+            " Repairs -40.00",
+            " (no subcategory) -15.00",
+            "Vehicle -20.00",
+            " Repairs -20.00",
+            // The transfer's halves cancel out.
+            "(uncategorized) -25.50",
+        ]
+    );
+    assert_eq!(
+        lines(&Scope::General, "2026-05", "2026-06", "house"),
+        [
+            "House -105.00",
+            "Vehicle -20.00",
+            " Repairs -20.00",
+            "(uncategorized) -25.50"
+        ]
+    );
+    assert_eq!(
+        lines(&Scope::Account(sc("wallet")), "2026-05", "2026-06", ""),
+        ["House -60.00", " Cleaning -60.00", "(uncategorized) -18.50"]
+    );
+    assert!(ledger
+        .report(&Scope::General, ym("2026-06"), ym("2026-05"))
+        .is_empty());
+
+    // The total is the change in balance, and the direct balances add up to it.
+    let report = ledger.report(&Scope::General, ym("2026-05"), ym("2026-06"));
+    assert_eq!(report.total(), ledger.total_balance(&Scope::General));
+    let direct = report.direct_balances();
+    assert_eq!(
+        direct.iter().map(|(_, b)| *b).sum::<Cents>(),
+        report.total()
+    );
+    assert_eq!(direct.last().unwrap().0, "");
+}
+
+#[test]
+fn the_only_use_of_a_category_can_change_its_case() {
+    let mut ledger = ledger();
+    let old = categorised(expense("2026-05-01", "bank", "Tap", "40"), "house/repairs");
+    let id = ledger.add_entry(old.clone()).unwrap();
+    let new = categorised(old.clone(), "House/Repairs");
+    ledger.edit_entry(id, &old, new.clone()).unwrap();
+    assert_eq!(ledger.entry(id), Some(&new));
+    assert_consistent(&ledger);
+}
+
+#[test]
+fn edits_keep_fields_from_newer_versions() {
+    let files = Files::from([
+        ("accounts.tsv".to_string(), "bank\tMain\tblue\n".to_string()),
+        (
+            "2026-05.tsv".to_string(),
+            "01\tbank\tTap\t\t\t40.00\tHouse\tnew\n02\tbank\tLunch\t\t\t5.00\n".to_string(),
+        ),
+    ]);
+    let mut ledger = Ledger::from_files(&files).unwrap();
+    let id = EntryId {
+        month: ym("2026-05"),
+        index: 0,
+    };
+    let old = ledger.entry(id).unwrap().clone();
+    // To another month, as the TUI does it: from a new entry.
+    ledger
+        .edit_entry(id, &old, expense("2026-06-01", "bank", "Tap", "45"))
+        .unwrap();
+    ledger.edit_account(&sc("bank"), "Savings").unwrap();
+    assert_consistent(&ledger);
+    assert!(file(&ledger, "2026-06.tsv").ends_with("01\tbank\tTap\t\t\t45.00\t\tnew\n"));
+    assert_eq!(file(&ledger, "accounts.tsv"), "bank\tSavings\tblue\n");
 }

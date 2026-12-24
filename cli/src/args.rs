@@ -1,17 +1,18 @@
 //! Command line arguments (PRD §9).
 
-use std::path::PathBuf;
+use std::{path::PathBuf, str::FromStr};
 
 use chrono::NaiveDate;
 use clap::{ArgAction, Args, Parser, Subcommand};
-use fernico_core::{Amount, Shortcut, Tags, ValidationError};
+use fernico_core::{Amount, Category, Shortcut, Tags, ValidationError, YearMonth};
 
 const MAIN_HELP: &str = "\
 Examples:
   fernico account add bank Main bank account
   fernico credit bank 3000 Salary
-  fernico debit wallet 25,50 Lunch at the corner --tags food
+  fernico debit wallet 25,50 Lunch at the corner --category Food/Out
   fernico transfer bank wallet 100 --date 2026-05-03
+  fernico report 2026-05       Balance of each category in a month
   fernico                      Browse and change the data in the TUI
 
 Data files:
@@ -33,18 +34,18 @@ Exit codes:
 
 const IMPORT_HELP: &str = "\
 File format:
-  One entry per line, no header, five fields separated by tabs:
+  One entry per line, no header, with fields separated by tabs:
 
-    date<TAB>description<TAB>tags<TAB>income<TAB>expense
+    date<TAB>description<TAB>tags<TAB>income<TAB>expense<TAB>category
 
   For example, a loan:
 
-    2027-01-10<TAB>Car loan 1/24<TAB>loan<TAB><TAB>350.00
-    2027-02-10<TAB>Car loan 2/24<TAB>loan<TAB><TAB>350.00
+    2027-01-10<TAB>Car loan 1/24<TAB>loan<TAB><TAB>350.00<TAB>Vehicle/Loan
+    2027-02-10<TAB>Car loan 2/24<TAB>loan<TAB><TAB>350.00<TAB>Vehicle/Loan
 
   The date is YYYY-MM-DD. Tags are comma-separated and may be empty. Exactly one
   of income and expense has a value, greater than zero, with `.` or `,` as the
-  decimal separator. Lines do not need to be sorted.
+  decimal separator. The category is optional. Lines do not need to be sorted.
 
   Every line is checked first, and all problems are reported with their line
   numbers. If any line is invalid, nothing is written.";
@@ -114,6 +115,13 @@ pub enum Commands {
     /// everything is written in one go. Dates in the future are fine.
     #[command(after_long_help = IMPORT_HELP)]
     Import(ImportArgs),
+
+    /// Show the balance of each category as a tree
+    ///
+    /// Each category includes everything below it. Spending is negative.
+    /// Transfers have no category, so they are part of "(uncategorized)",
+    /// where the two halves cancel out unless --account is given.
+    Report(ReportArgs),
 
     /// Check that the data files are consistent
     ///
@@ -198,6 +206,13 @@ pub struct EntryArgs {
     /// Comma-separated tags
     #[arg(long, value_parser = parse_tags, value_name = "TAGS")]
     pub tags: Option<Tags>,
+
+    /// Category, as a path such as House/Repairs
+    ///
+    /// The entry also counts in each parent category. Categories do not need
+    /// to be created first.
+    #[arg(long, value_name = "PATH")]
+    pub category: Option<Category>,
 }
 
 #[derive(Args)]
@@ -217,11 +232,68 @@ pub struct TransferArgs {
 }
 
 #[derive(Args)]
+pub struct ReportArgs {
+    /// A month (2026-05) or a year (2026) [default: the current month]
+    #[arg(conflicts_with_all = ["from", "to"])]
+    pub period: Option<Period>,
+
+    /// First month, as YYYY-MM [default: the first month with data]
+    #[arg(long, value_name = "YYYY-MM")]
+    pub from: Option<YearMonth>,
+
+    /// Last month, as YYYY-MM [default: the last month with data]
+    #[arg(long, value_name = "YYYY-MM")]
+    pub to: Option<YearMonth>,
+
+    /// Only the entries of this account
+    #[arg(long, value_name = "SHORTCUT")]
+    pub account: Option<Shortcut>,
+
+    /// Print `category<TAB>balance` lines, for spreadsheets and scripts
+    ///
+    /// Each line has only the entries directly in that category, not the ones
+    /// below it, so the balances can be summed. Entries without a category are
+    /// on a line with an empty category.
+    #[arg(long)]
+    pub tsv: bool,
+}
+
+/// The months of a report given as one argument: a month or a whole year.
+#[derive(Debug, Clone, Copy)]
+pub struct Period {
+    pub first: YearMonth,
+    pub last: YearMonth,
+}
+
+impl FromStr for Period {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if let Ok(month) = value.parse() {
+            return Ok(Self {
+                first: month,
+                last: month,
+            });
+        }
+        Some(value)
+            .filter(|v| v.len() == 4 && v.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|v| v.parse().ok())
+            .and_then(|year| {
+                Some(Self {
+                    first: YearMonth::new(year, 1)?,
+                    last: YearMonth::new(year, 12)?,
+                })
+            })
+            .ok_or_else(|| "expected a month (YYYY-MM) or a year (YYYY)".to_string())
+    }
+}
+
+#[derive(Args)]
 pub struct ImportArgs {
     /// Shortcut of the account the entries belong to
     pub account: Shortcut,
 
-    /// TSV file with `date<TAB>description<TAB>tags<TAB>income<TAB>expense` lines
+    /// TSV file with `date<TAB>description<TAB>tags<TAB>income<TAB>expense<TAB>category` lines
     pub file: PathBuf,
 
     /// Only validate the file and show what would change

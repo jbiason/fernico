@@ -37,6 +37,8 @@ pub fn entry(
         tags: Tags::parse(tags).unwrap(),
         kind,
         amount: amount(value),
+        category: None,
+        extra: String::new(),
     }
 }
 

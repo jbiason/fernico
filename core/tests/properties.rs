@@ -5,8 +5,8 @@ mod common;
 use chrono::Datelike;
 use common::*;
 use fernico_core::{
-    verify, Account, Amount, Cents, Description, Entry, EntryId, Kind, Ledger, Scope, Shortcut,
-    Tags, YearMonth,
+    verify, Account, Amount, Category, Cents, Description, Entry, EntryId, Kind, Ledger, Scope,
+    Shortcut, Tags, YearMonth,
 };
 use proptest::prelude::*;
 
@@ -89,7 +89,19 @@ fn make_entry(fields: &Fields) -> Entry {
             Kind::Expense
         },
         amount: Amount::new(Cents::from(fields.cents)).unwrap(),
+        category: (fields.tag && fields.income)
+            .then(|| Category::parse(["a", "A/b", "a/B/c"][fields.account]).unwrap()),
+        extra: String::new(),
     }
+}
+
+/// The ledger may change the case of a category, to match the ones in use.
+fn lowercase_category(entry: &Entry) -> Entry {
+    let mut entry = entry.clone();
+    entry.category = entry
+        .category
+        .map(|c| Category::parse(&c.to_string().to_lowercase()).unwrap());
+    entry
 }
 
 fn all_ids(ledger: &Ledger) -> Vec<EntryId> {
@@ -145,8 +157,8 @@ fn apply(ledger: &mut Ledger, model: &mut Model, op: &Op) {
             let new = make_entry(fields);
             if let Ok(new_id) = ledger.edit_entry(id, &old, new.clone()) {
                 assert_eq!(
-                    ledger.entry(new_id),
-                    Some(&new),
+                    ledger.entry(new_id).map(lowercase_category),
+                    Some(lowercase_category(&new)),
                     "the edit returns where the entry is"
                 );
                 model_remove(model, &old);
@@ -219,6 +231,13 @@ proptest! {
                         model_sum(&model, scope, Some(month))
                     );
                 }
+                // A report over everything adds up to the balance.
+                let report = ledger.report(scope, first, last);
+                prop_assert_eq!(report.total(), ledger.total_balance(scope));
+                let direct: Cents = report.direct_balances().iter().map(|(_, b)| *b).sum();
+                prop_assert_eq!(direct, report.total());
+                let top: Cents = report.rows(|_| true).iter().map(|row| row.balance).sum();
+                prop_assert_eq!(top, report.total());
             }
         }
 

@@ -14,7 +14,8 @@ use fernico_core::{
 };
 
 use crate::args::{
-    AccountArgs, AccountCommand, Commands, EntryArgs, ImportArgs, RemoveArgs, TransferArgs,
+    AccountArgs, AccountCommand, Commands, EntryArgs, ImportArgs, Period, RemoveArgs, ReportArgs,
+    TransferArgs,
 };
 
 /// Why a command failed, and with which exit code.
@@ -83,6 +84,7 @@ pub fn run(data: &DataDir, command: Option<Commands>) -> Outcome {
         Some(Commands::Debit(args)) => add_entry(data, args, Kind::Expense),
         Some(Commands::Transfer(args)) => transfer(data, args),
         Some(Commands::Import(args)) => import(data, args),
+        Some(Commands::Report(args)) => report(data, args),
         Some(Commands::Check) => check(data),
         Some(Commands::Rebuild) => rebuild(data),
     }
@@ -214,6 +216,8 @@ fn add_entry(data: &DataDir, args: EntryArgs, kind: Kind) -> Outcome {
         tags: args.tags.unwrap_or_default(),
         kind,
         amount: args.value,
+        category: args.category,
+        extra: String::new(),
     };
     let (lines, _) = data.update(|ledger| {
         let id = ledger.add_entry(entry)?;
@@ -240,7 +244,8 @@ fn transfer(data: &DataDir, args: TransferArgs) -> Outcome {
     Ok(())
 }
 
-/// One line describing an entry: `2026-05-03  wallet  expense 25.50  Lunch [food]`.
+/// One line describing an entry:
+/// `2026-05-03  wallet  expense 25.50  Lunch (Food/Out) [work]`.
 fn describe(entry: &Entry) -> String {
     let kind = match entry.kind {
         Kind::Income => "income ",
@@ -251,8 +256,12 @@ fn describe(entry: &Entry) -> String {
     } else {
         format!(" [{}]", entry.tags)
     };
+    let category = entry
+        .category
+        .as_ref()
+        .map_or_else(String::new, |category| format!(" ({category})"));
     format!(
-        "{}  {}  {kind} {}  {}{tags}",
+        "{}  {}  {kind} {}  {}{category}{tags}",
         entry.date,
         entry.account,
         entry.amount.cents().grouped(),
@@ -266,6 +275,81 @@ fn balance(ledger: &Ledger, account: &Shortcut, month: YearMonth) -> String {
         "Balance of {account} at the end of {month}: {}",
         balance.grouped()
     )
+}
+
+// ----- Report -----
+
+fn report(data: &DataDir, args: ReportArgs) -> Outcome {
+    let ledger = data.load()?;
+    let scope = match args.account {
+        Some(shortcut) if ledger.account(&shortcut).is_none() => {
+            return Err(LedgerError::UnknownAccount(shortcut).into())
+        }
+        Some(shortcut) => Scope::Account(shortcut),
+        None => Scope::General,
+    };
+    let current = YearMonth::of(today());
+    let Period { first, last } = match args.period {
+        Some(period) => period,
+        None if args.from.is_none() && args.to.is_none() => Period {
+            first: current,
+            last: current,
+        },
+        None => {
+            let (first, last) = ledger.range().unwrap_or((current, current));
+            Period {
+                first: args.from.unwrap_or(first),
+                last: args.to.unwrap_or(last),
+            }
+        }
+    };
+    if first > last && args.from.is_some() && args.to.is_some() {
+        return Err(Failure::Usage(format!("{first} is after {last}")));
+    }
+    let report = ledger.report(&scope, first, last);
+
+    if args.tsv {
+        for (category, balance) in report.direct_balances() {
+            println!("{category}\t{balance}");
+        }
+        return Ok(());
+    }
+
+    let name = match &scope {
+        Scope::General => "General".to_string(),
+        Scope::Account(shortcut) => format!(
+            "{} ({shortcut})",
+            ledger.account(shortcut).expect("checked").description()
+        ),
+    };
+    let period = if first == last {
+        first.to_string()
+    } else {
+        format!("{first} to {last}")
+    };
+    println!("{period} · {name}");
+    if report.is_empty() {
+        println!("No entries.");
+        return Ok(());
+    }
+    let mut lines: Vec<(String, String)> = report
+        .rows(|_| false)
+        .iter()
+        .map(|row| {
+            (
+                format!("{}{}", "  ".repeat(row.depth), row.label()),
+                row.balance.grouped(),
+            )
+        })
+        .collect();
+    lines.push(("Total".to_string(), report.total().grouped()));
+    let widest = |width: fn(&(String, String)) -> usize| lines.iter().map(width).max();
+    let label = widest(|(label, _)| label.chars().count()).unwrap_or(0);
+    let value = widest(|(_, value)| value.len()).unwrap_or(0);
+    for (text, balance) in &lines {
+        println!("{text:<label$}  {balance:>value$}");
+    }
+    Ok(())
 }
 
 // ----- Import -----

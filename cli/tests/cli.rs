@@ -494,3 +494,63 @@ fn import_errors() {
         .code(1)
         .stderr(predicate::str::contains("is not valid UTF-8"));
 }
+
+#[test]
+fn categories_and_reports() {
+    let data = Data::with_accounts();
+    data.run(&["report", "2026-05"])
+        .success()
+        .stdout("2026-05 · General\nNo entries.\n");
+    data.run(&[
+        "debit",
+        "bank",
+        "40",
+        "Tap",
+        "--date",
+        "2026-05-02",
+        "--category",
+        "House/Repairs",
+    ])
+    .success()
+    .stdout(predicate::str::contains("Tap (House/Repairs)"));
+    data.run(&[
+        "debit",
+        "wallet",
+        "1060",
+        "Soap",
+        "--date",
+        "2026-05-03",
+        "--category",
+        "house/Cleaning",
+    ])
+    .success();
+    data.run(&["debit", "wallet", "5", "Gum", "--date", "2026-06-03"])
+        .success();
+    data.run(&["debit", "bank", "1", "x", "--category", "House//x"])
+        .code(1);
+    assert!(data
+        .file("wallet-2026-05.tsv")
+        .ends_with("03\twallet\tSoap\t\t\t1060.00\tHouse/Cleaning\n"));
+    data.run(&["check"]).success();
+
+    data.run(&["report", "2026"]).success().stdout(
+        "2026-01 to 2026-12 · General\n\
+         House            -1,100.00\n\
+        \x20 Cleaning       -1,060.00\n\
+        \x20 Repairs           -40.00\n\
+         (uncategorized)      -5.00\n\
+         Total            -1,105.00\n",
+    );
+    data.run(&["report", "--from", "2026-05", "--tsv"])
+        .success()
+        .stdout("House/Cleaning\t-1060.00\nHouse/Repairs\t-40.00\n\t-5.00\n");
+    data.run(&["report", "2026-05", "--account", "bank"])
+        .success()
+        .stdout(predicate::str::contains("Total      -40.00\n"));
+    data.run(&["report", "--account", "nope"]).code(1);
+    data.run(&["report", "2026-13"]).code(1);
+    data.run(&["report", "2026", "--to", "2026-05"]).code(1);
+    data.run(&["report", "--from", "2026-06", "--to", "2026-05"])
+        .code(1)
+        .stderr("fernico: 2026-06 is after 2026-05\n");
+}
