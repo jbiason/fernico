@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
 - Values in the TUI and in command output have a thousands separator:
   `1,234.50`. Files and typed values are unchanged.
