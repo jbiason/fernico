@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 - The Accounts screen of the TUI shows the balance of each account over all
   months, instead of its number of entries.
