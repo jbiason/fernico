@@ -565,7 +565,7 @@ fn draw_report(frame: &mut Frame, area: Rect, app: &mut App) {
     );
 }
 
-/// The Accounts screen (PRD §8.7).
+/// The Accounts screen (PRD §8.7), with the balance of each account over all months.
 fn draw_accounts(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme;
     let Some(view) = app.view() else { return };
@@ -587,13 +587,11 @@ fn draw_accounts(frame: &mut Frame, area: Rect, app: &App) {
     draw_banner(frame, padded(banner), app, view);
 
     let accounts = view.ledger.accounts();
-    let counts: Vec<String> = accounts
+    let balances: Vec<Cents> = accounts
         .iter()
         .map(|account| {
             view.ledger
-                .account_usage(account.shortcut())
-                .map_or(0, |usage| usage.entries)
-                .to_string()
+                .total_balance(&Scope::Account(account.shortcut().clone()))
         })
         .collect();
     let shortcut_width = accounts
@@ -602,16 +600,16 @@ fn draw_accounts(frame: &mut Frame, area: Rect, app: &App) {
         .chain(["Shortcut".len()])
         .max()
         .unwrap_or(0) as u16;
-    let count_width = counts
+    let balance_width = balances
         .iter()
-        .map(String::len)
-        .chain(["Entries".len()])
+        .map(|balance| balance.grouped().len())
+        .chain(["Balance".len()])
         .max()
         .unwrap_or(0) as u16;
     let widths = [
         Constraint::Length(shortcut_width),
         Constraint::Fill(1),
-        Constraint::Length(count_width),
+        Constraint::Length(balance_width),
     ];
     let table = |rows: Vec<Row<'static>>| {
         Table::new(rows, widths)
@@ -622,7 +620,7 @@ fn draw_accounts(frame: &mut Frame, area: Rect, app: &App) {
     let header_row = Row::new([
         Cell::from(Line::styled("Shortcut", theme.accent())),
         Cell::from(Line::styled("Description", theme.accent())),
-        Cell::from(Line::styled("Entries", theme.accent()).right_aligned()),
+        Cell::from(Line::styled("Balance", theme.accent()).right_aligned()),
     ]);
     frame.render_widget(table(vec![header_row]), header);
     frame.render_widget(
@@ -641,12 +639,12 @@ fn draw_accounts(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         let rows: Vec<Row> = accounts
             .iter()
-            .zip(counts)
-            .map(|(account, count)| {
+            .zip(balances)
+            .map(|(account, balance)| {
                 Row::new([
                     Cell::from(account.shortcut().to_string()),
                     Cell::from(account.description().to_string()),
-                    Cell::from(Line::raw(count).right_aligned()),
+                    Cell::from(Line::from(balance_span(theme, balance)).right_aligned()),
                 ])
             })
             .collect();
@@ -1442,12 +1440,12 @@ mod tests {
             "  Accounts                                                                      "
                 .to_string(),
             " ".repeat(80),
-            "  Shortcut  Description                                                Entries  "
+            "  Shortcut  Description                                                Balance  "
                 .to_string(),
             format!("  {}  ", "─".repeat(76)),
-            "  bank      Main bank account                                                3  "
+            "  bank      Main bank account                                         4,400.00  "
                 .to_string(),
-            "> wallet    Cash                                                             2  "
+            "> wallet    Cash                                                         74.50  "
                 .to_string(),
         ];
         expected.extend(blank(17));
@@ -1474,6 +1472,20 @@ mod tests {
                 "╰──────────────────────────────────────────────────────────╯",
             ]
         );
+    }
+
+    #[test]
+    fn the_accounts_screen_adds_up_every_month() {
+        let mut ledger = example();
+        // After the month being shown.
+        ledger
+            .add_entry(entry("2026-06-01", "wallet", "Shoes", Kind::Expense, "100"))
+            .unwrap();
+        let mut app = app_with(ledger, "2026-05-10");
+        app.handle(key(KeyCode::Char('a')));
+        let (x, y) = find(&mut app, "-25.50");
+        assert!(render(&mut app, 80, 24)[y as usize].starts_with("  wallet "));
+        assert_eq!(cell_style(&mut app, x, y).fg, Some(Color::Red));
     }
 
     #[test]

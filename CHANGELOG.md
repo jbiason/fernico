@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The Accounts screen of the TUI shows the balance of each account over all
+  months, instead of its number of entries.
+
 ## 0.3.0
 
 - Entries can have a category, a path such as `House/Repairs`: `--category` in

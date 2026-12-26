@@ -86,7 +86,7 @@ entries dated in the future.
 | `e` `Enter` | Edit the selected entry |
 | `d` | Delete the selected entry (asks first) |
 | `t` | Transfer between accounts |
-| `a` | Accounts: add, edit and remove accounts |
+| `a` | Accounts: see the balance of each over all months, and add, edit and remove them |
 | `g` | Category report for the month and account being shown |
 | `r` | Reload the files from disk |
 | `?` | Show every key |
