@@ -168,17 +168,19 @@ fernico report 2026-05
 
 ```
 2026-05 · General
+Payments            3,000.00
+  Salary            3,000.00
 House                -115.00
   Cleaning            -60.00
   Repairs             -40.00
   (no subcategory)    -15.00
-Payments            3,000.00
-  Salary            3,000.00
 (uncategorized)       -25.50
 Total               2,859.50
 ```
 
 - **Balances** are income minus expenses, so spending is negative.
+- **The order** is from the largest balance to the smallest, income or expense, at
+  each level of the tree. Entries without a category or subcategory come last.
 - **`(no subcategory)`** holds the entries placed directly in a category that
   also has subcategories.
 - **Transfers** have no category. With all accounts together, their two halves

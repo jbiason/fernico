@@ -119,6 +119,7 @@ pub enum Commands {
     /// Show the balance of each category as a tree
     ///
     /// Each category includes everything below it. Spending is negative.
+    /// The largest balances come first, whether income or expenses.
     /// Transfers have no category, so they are part of "(uncategorized)",
     /// where the two halves cancel out unless --account is given.
     Report(ReportArgs),

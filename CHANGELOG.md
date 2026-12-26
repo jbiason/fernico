@@ -6,7 +6,7 @@
   `credit` and `debit`, a field in the TUI forms, and an optional last field in
   import files. Categories don't need to be created first.
 - `fernico report`, and `g` in the TUI, show the balance of each category as a
-  tree.
+  tree, with the largest balances first, whether income or expenses.
 - The category is a new last field in the data files, written only for entries
   that have one. **Fernico 0.2.1 and earlier cannot read files with
   categories.**

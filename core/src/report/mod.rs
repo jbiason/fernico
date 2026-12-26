@@ -1,6 +1,6 @@
 //! The category report: the balance of each category over some months, as a tree.
 
-use std::collections::BTreeMap;
+use std::{cmp::Reverse, collections::BTreeMap};
 
 use crate::{
     category::{level_key, Category},
@@ -17,6 +17,15 @@ struct Node {
     direct: Option<Cents>,
     /// By lowercase name.
     children: BTreeMap<String, Node>,
+}
+
+impl Node {
+    /// The children and their keys, largest balance first whatever its sign, then by name.
+    fn sorted_children(&self) -> Vec<(&String, &Node)> {
+        let mut children: Vec<_> = self.children.iter().collect();
+        children.sort_by_key(|(_, child)| Reverse(child.balance.abs()));
+        children
+    }
 }
 
 /// The balance of each category over a period.
@@ -89,8 +98,10 @@ impl Report {
         self.root.balance
     }
 
-    /// The lines of the tree, by name, leaving out what is under the categories whose key is
-    /// `collapsed`.
+    /// The lines of the tree, leaving out what is under the categories whose key is `collapsed`.
+    ///
+    /// The categories of each level go from the largest balance to the smallest, whatever the
+    /// sign. The entries without a category or subcategory come after them.
     pub fn rows(&self, collapsed: impl Fn(&str) -> bool) -> Vec<ReportRow> {
         let mut rows = Vec::new();
         push_children(&self.root, 0, "", &collapsed, &mut rows);
@@ -104,11 +115,12 @@ impl Report {
         rows
     }
 
-    /// The balance of the entries placed directly in each category, by path. Entries without a
-    /// category come last, with an empty path. The balances add up to [`Report::total`].
+    /// The balance of the entries placed directly in each category, with its path, in the
+    /// order of [`Report::rows`] except that a category comes before its subcategories. Entries
+    /// without a category come last, with an empty path. The balances add up to [`Report::total`].
     pub fn direct_balances(&self) -> Vec<(String, Cents)> {
         fn push(node: &Node, path: &str, out: &mut Vec<(String, Cents)>) {
-            for child in node.children.values() {
+            for (_, child) in node.sorted_children() {
                 let path = join(path, &child.name);
                 if let Some(balance) = child.direct {
                     out.push((path.clone(), balance));
@@ -138,7 +150,7 @@ fn push_children(
     collapsed: &impl Fn(&str) -> bool,
     rows: &mut Vec<ReportRow>,
 ) {
-    for (name, child) in &node.children {
+    for (name, child) in node.sorted_children() {
         let key = join(path, name);
         let has_children = !child.children.is_empty();
         rows.push(ReportRow {

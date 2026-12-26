@@ -940,6 +940,65 @@ fn reports_add_up_over_the_tree() {
 }
 
 #[test]
+fn reports_show_the_largest_balances_first() {
+    let mut ledger = ledger();
+    for entry in [
+        categorised(expense("2026-05-01", "bank", "Bus", "5"), "Bus"),
+        categorised(
+            expense("2026-05-01", "bank", "Soap", "10"),
+            "House/Cleaning",
+        ),
+        categorised(expense("2026-05-01", "bank", "Tap", "40"), "House/Repairs"),
+        categorised(income("2026-05-01", "bank", "Interest", "20"), "Interest"),
+        categorised(income("2026-05-01", "bank", "Salary", "3000"), "Salary"),
+        categorised(expense("2026-05-01", "bank", "Rent", "900"), "Rent"),
+        // The same size as another category: by name.
+        categorised(expense("2026-05-01", "bank", "Tickets", "20"), "Zoo"),
+        expense("2026-05-01", "bank", "Lunch", "5000"),
+    ] {
+        ledger.add_entry(entry).unwrap();
+    }
+    let report = ledger.report(&Scope::General, ym("2026-05"), ym("2026-05"));
+    let rows: Vec<String> = report
+        .rows(|_| false)
+        .iter()
+        .map(|r| format!("{}{} {}", " ".repeat(r.depth), r.label(), r.balance))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "Salary 3000.00",
+            "Rent -900.00",
+            "House -50.00",
+            " Repairs -40.00",
+            " Cleaning -10.00",
+            "Interest 20.00",
+            "Zoo -20.00",
+            "Bus -5.00",
+            "(uncategorized) -5000.00",
+        ]
+    );
+    let paths: Vec<String> = report
+        .direct_balances()
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "Salary",
+            "Rent",
+            "House/Repairs",
+            "House/Cleaning",
+            "Interest",
+            "Zoo",
+            "Bus",
+            ""
+        ]
+    );
+}
+
+#[test]
 fn the_only_use_of_a_category_can_change_its_case() {
     let mut ledger = ledger();
     let old = categorised(expense("2026-05-01", "bank", "Tap", "40"), "house/repairs");
