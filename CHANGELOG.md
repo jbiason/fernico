@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - Entries can have a category, a path such as `House/Repairs`: `--category` in
   `credit` and `debit`, a field in the TUI forms, and an optional last field in
