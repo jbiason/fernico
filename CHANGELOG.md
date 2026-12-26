@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The releases on GitHub have a package with a static binary for Linux on
+  x86_64, that runs on any distribution.
+
 ## 0.3.1
 
 - The Accounts screen of the TUI shows the balance of each account over all

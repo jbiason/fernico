@@ -36,7 +36,17 @@ keep in git.
 
 ## Installing
 
-Fernico needs [Rust](https://www.rust-lang.org/tools/install) 1.89 or later.
+Each [release on GitHub](https://github.com/jbiason/fernico/releases) after 0.3.1
+has a package with a binary for Linux on x86_64. It is static, so it runs on any
+distribution. Extract the package and copy `fernico` to a directory in your `PATH`:
+
+```sh
+tar -xzf fernico-*-linux-musl.tar.gz
+install -D fernico-*-linux-musl/fernico ~/.local/bin/fernico
+```
+
+To build it yourself, you need
+[Rust](https://www.rust-lang.org/tools/install) 1.89 or later.
 
 ```sh
 cargo install --git https://codeberg.org/jbiason/Fernico fernico
@@ -48,7 +58,7 @@ Or, from a clone of the repository:
 cargo install --path cli
 ```
 
-Either way, this installs the `fernico` binary in `~/.cargo/bin`.
+Either way, cargo installs the `fernico` binary in `~/.cargo/bin`.
 
 ## Quick start
 
